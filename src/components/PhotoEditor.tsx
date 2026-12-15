@@ -21,7 +21,11 @@ import {
   ZoomOut,
 } from "lucide-react";
 import type { BiometricSpec } from "@/lib/biometricSpecs";
-import type { BiometricAnalysisResult } from "@/lib/biometricAnalyzer";
+import {
+  BiometricAnalysisResult,
+  computePassportCrop,
+  CropRect,
+} from "@/lib/biometricAnalyzer";
 import {
   BgRemovalProgress,
   generatePortraitAlphaMask,
@@ -79,6 +83,7 @@ export default function PhotoEditor({
   }));
   const [alphaMaskCanvas, setAlphaMaskCanvas] =
     useState<HTMLCanvasElement | null>(null);
+  const [refinedCropRect, setRefinedCropRect] = useState<CropRect | null>(null);
   const [aiEngine, setAiEngine] = useState<"multiclass" | "fast">("multiclass");
   const [usedEngine, setUsedEngine] = useState<"multiclass" | "fast" | null>(
     null
@@ -91,6 +96,8 @@ export default function PhotoEditor({
   const [customPanelOpen, setCustomPanelOpen] = useState(true);
   const [showCheckDetails, setShowCheckDetails] = useState(false);
 
+  const activeCropRect = refinedCropRect || analysis?.cropRect || null;
+
   const runBackgroundRemoval = useCallback(
     async (engine: "multiclass" | "fast") => {
       setBgLoading(true);
@@ -100,10 +107,33 @@ export default function PhotoEditor({
           sourceImage,
           engine,
           (prog) => setBgProgress(prog),
-          analysis?.cropRect
+          analysis?.cropRect,
+          analysis?.geometry
         );
         setAlphaMaskCanvas(res.maskCanvas);
         setUsedEngine(res.engine);
+
+        // Refine passport crop using the real detected top of the hair (crownY)
+        if (res.detectedCrownY !== null && analysis?.geometry) {
+          const srcW =
+            sourceImage instanceof HTMLImageElement
+              ? sourceImage.naturalWidth
+              : sourceImage.width;
+          const srcH =
+            sourceImage instanceof HTMLImageElement
+              ? sourceImage.naturalHeight
+              : sourceImage.height;
+          setRefinedCropRect(
+            computePassportCrop(
+              spec,
+              res.detectedCrownY,
+              analysis.geometry.chinY,
+              analysis.geometry.centerX,
+              srcW,
+              srcH
+            )
+          );
+        }
       } catch (err: any) {
         console.error(err);
         setBgError(
@@ -113,13 +143,14 @@ export default function PhotoEditor({
         setBgLoading(false);
       }
     },
-    [sourceImage, analysis?.cropRect]
+    [sourceImage, analysis?.cropRect, analysis?.geometry, spec]
   );
 
   // Automatically remove background and apply Hellgrau standard on open
   useEffect(() => {
     autoStartedRef.current = false;
     setAlphaMaskCanvas(null);
+    setRefinedCropRect(null);
   }, [sourceImage]);
 
   useEffect(() => {
@@ -221,16 +252,16 @@ export default function PhotoEditor({
     const target = previewCanvasRef.current;
     if (!target) return;
 
-    const previewW = 460;
+    const previewW = 680;
     const previewH = Math.round((spec.heightMm / spec.widthMm) * previewW);
 
     const rendered = renderPassportPhotoCanvas({
       sourceImage,
       alphaMaskCanvas: showBefore ? null : alphaMaskCanvas,
       spec,
-      cropRect: analysis?.cropRect || null,
+      cropRect: activeCropRect,
       adjustments: showBefore
-        ? { ...DEFAULT_ADJUSTMENTS, bgMode: "original" }
+        ? { ...DEFAULT_ADJUSTMENTS, bgMode: "original", autoEnhance: false }
         : adjustments,
       targetWidth: previewW,
       targetHeight: previewH,
@@ -243,14 +274,14 @@ export default function PhotoEditor({
     ctx.imageSmoothingQuality = "high";
     ctx.clearRect(0, 0, previewW, previewH);
     ctx.drawImage(rendered, 0, 0);
-  }, [sourceImage, alphaMaskCanvas, spec, analysis, adjustments, showBefore]);
+  }, [sourceImage, alphaMaskCanvas, spec, activeCropRect, adjustments, showBefore]);
 
   const handleProceed = (mode: "digital" | "print") => {
     const singleCanvas = renderPassportPhotoCanvas({
       sourceImage,
       alphaMaskCanvas,
       spec,
-      cropRect: analysis?.cropRect || null,
+      cropRect: activeCropRect,
       adjustments,
     });
     const printSheetCanvas = renderPrintSheetCanvas(singleCanvas, spec);
@@ -625,9 +656,23 @@ export default function PhotoEditor({
             </div>
           )}
 
-          {adjustments.bgMode !== "original" && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-              <span className="text-slate-500">KI-Modus:</span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+            <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={adjustments.autoEnhance}
+                onChange={(e) =>
+                  setAdjustments((p) => ({
+                    ...p,
+                    autoEnhance: e.target.checked,
+                  }))
+                }
+                className="h-4 w-4 rounded border-slate-300 accent-blue-600"
+              />
+              <span>Studio-Licht & Schärfe</span>
+            </label>
+
+            {adjustments.bgMode !== "original" && (
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -658,11 +703,11 @@ export default function PhotoEditor({
                       : "border-slate-200 text-slate-600"
                   }`}
                 >
-                  Schnell-Modus
+                  Schnell
                 </button>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {bgError && (
             <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">

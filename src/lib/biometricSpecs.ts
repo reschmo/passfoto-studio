@@ -63,7 +63,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
     targetEyeLineRatio: 0.40,
-    targetFaceHeightRatio: 0.71,
+    targetFaceHeightRatio: 0.745,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau (Empfohlen)", hex: "#F0F2F5" },
@@ -99,7 +99,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.35,
     eyeLineMaxRatio: 0.52,
     targetEyeLineRatio: 0.40,
-    targetFaceHeightRatio: 0.69,
+    targetFaceHeightRatio: 0.72,
     strictNeutralExpression: false,
     recommendedBgColors: [
       { label: "Reinweiß", hex: "#FFFFFF" },
@@ -187,7 +187,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
     targetEyeLineRatio: 0.40,
-    targetFaceHeightRatio: 0.71,
+    targetFaceHeightRatio: 0.745,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau (Standard)", hex: "#F0F2F5" },
@@ -224,7 +224,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
     targetEyeLineRatio: 0.40,
-    targetFaceHeightRatio: 0.71,
+    targetFaceHeightRatio: 0.745,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau (Optimal)", hex: "#F2F3F5" },
@@ -259,7 +259,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
     targetEyeLineRatio: 0.40,
-    targetFaceHeightRatio: 0.71,
+    targetFaceHeightRatio: 0.745,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau", hex: "#F2F3F5" },
@@ -289,7 +289,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.38,
     eyeLineMaxRatio: 0.52,
     targetEyeLineRatio: 0.41,
-    targetFaceHeightRatio: 0.66, // ~29.7 mm
+    targetFaceHeightRatio: 0.70, // ~31.5 mm (Fedpol 29-34 mm)
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Neutrales Hellgrau", hex: "#EFEFEF" },
@@ -324,7 +324,7 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.52,
     targetEyeLineRatio: 0.40,
-    targetFaceHeightRatio: 0.66,
+    targetFaceHeightRatio: 0.70,
     strictNeutralExpression: false,
     recommendedBgColors: [
       { label: "Reinweiß", hex: "#FFFFFF" },
@@ -340,6 +340,15 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
 
 export function getSpecsByCountry(country: CountryCode): BiometricSpec[] {
   return BIOMETRIC_SPECS.filter((s) => s.country === country);
+}
+
+/**
+ * Space between the top edge of the photo and the top of the head (crown incl. hair),
+ * as ratio of photo height. Matches the classic BSI/ICAO passport photo look:
+ * small margin above the head, neck & shoulders visible below the chin.
+ */
+export function getTopMarginRatio(spec: BiometricSpec): number {
+  return Math.max(0.06, (1 - spec.targetFaceHeightRatio) * 0.33);
 }
 
 export function getSpecById(id: string): BiometricSpec {

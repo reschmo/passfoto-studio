@@ -18,6 +18,7 @@ export interface EditorAdjustments {
   brightness: number; // -30 .. +30
   contrast: number; // -30 .. +30
   edgeSoftness: number; // 0 .. 3 px
+  autoEnhance: boolean; // studio auto-light + subtle portrait sharpening
 }
 
 export const DEFAULT_ADJUSTMENTS: EditorAdjustments = {
@@ -29,8 +30,97 @@ export const DEFAULT_ADJUSTMENTS: EditorAdjustments = {
   rotationDeg: 0,
   brightness: 0,
   contrast: 0,
-  edgeSoftness: 1,
+  edgeSoftness: 0.6,
+  autoEnhance: true,
 };
+
+/**
+ * Applies natural studio auto-exposure (gentle shadow lift + contrast balance)
+ * and subtle 3x3 unsharp-mask sharpening ONLY to foreground pixels (alpha > 160).
+ */
+function enhanceForegroundPortrait(fgCanvas: HTMLCanvasElement) {
+  const w = fgCanvas.width;
+  const h = fgCanvas.height;
+  if (w < 16 || h < 16) return;
+
+  const ctx = fgCanvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return;
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // 1. Sample foreground luminance histogram (ignoring transparent background)
+  const hist = new Uint32Array(256);
+  let fgCount = 0;
+  for (let i = 0; i < data.length; i += 16) {
+    if (data[i + 3] > 180) {
+      const luma = Math.round(
+        0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
+      );
+      hist[luma]++;
+      fgCount++;
+    }
+  }
+  if (fgCount < 100) return;
+
+  let acc = 0;
+  let p5 = 0;
+  let p95 = 255;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= fgCount * 0.05 && p5 === 0) p5 = v;
+    if (acc >= fgCount * 0.95) {
+      p95 = v;
+      break;
+    }
+  }
+
+  // Gentle auto-levels: lift dark/dull webcams without clipping skin highlights
+  const range = Math.max(40, p95 - p5);
+  const targetLow = Math.max(8, Math.min(p5, 22));
+  const targetHigh = Math.min(244, Math.max(p95, 212));
+  const rawGain = (targetHigh - targetLow) / range;
+  const gain = Math.min(1.22, Math.max(0.95, rawGain));
+  const offset = targetLow - p5 * gain;
+
+  const adjusted = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] > 0) {
+      adjusted[i] = data[i] * gain + offset;
+      adjusted[i + 1] = data[i + 1] * gain + offset;
+      adjusted[i + 2] = data[i + 2] * gain + offset;
+    }
+    adjusted[i + 3] = data[i + 3];
+  }
+
+  // 2. Subtle 3x3 Unsharp Mask on interior foreground pixels (crisp eyes & hair)
+  const amount = 0.28;
+  const stride = w * 4;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = y * stride + x * 4;
+      if (adjusted[idx + 3] < 200) {
+        data[idx] = adjusted[idx];
+        data[idx + 1] = adjusted[idx + 1];
+        data[idx + 2] = adjusted[idx + 2];
+        continue;
+      }
+      for (let c = 0; c < 3; c++) {
+        const center = adjusted[idx + c];
+        const blur =
+          (adjusted[idx - stride + c] +
+            adjusted[idx + stride + c] +
+            adjusted[idx - 4 + c] +
+            adjusted[idx + 4 + c] +
+            center * 4) /
+          8;
+        data[idx + c] = center + (center - blur) * amount;
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
 
 /**
  * Computes the effective background hex color or null for transparent/original.
@@ -195,6 +285,11 @@ export function renderPassportPhotoCanvas(params: {
     fgCtx.globalCompositeOperation = "destination-in";
     fgCtx.drawImage(maskTransformed, 0, 0);
     fgCtx.globalCompositeOperation = "source-over";
+  }
+
+  // Apply gentle studio auto-exposure & sharpening to foreground portrait
+  if (adjustments.autoEnhance) {
+    enhanceForegroundPortrait(fgCanvas);
   }
 
   // 2. Paint background on outCanvas (if not transparent)

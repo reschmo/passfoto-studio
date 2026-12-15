@@ -4,6 +4,17 @@ import {
   NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
 import type { BiometricSpec } from "./biometricSpecs";
+import { getTopMarginRatio } from "./biometricSpecs";
+
+export interface FaceGeometry {
+  /** All values in source image pixels */
+  chinY: number;
+  foreheadY: number;
+  crownY: number; // estimated top of head (refined later via segmentation mask)
+  centerX: number;
+  eyeY: number;
+  faceWidth: number;
+}
 
 export interface BiometricCheckItem {
   id: string;
@@ -29,6 +40,7 @@ export interface BiometricAnalysisResult {
   primaryHint: string;
   checks: BiometricCheckItem[];
   cropRect: CropRect | null;
+  geometry: FaceGeometry | null;
   pose: {
     yaw: number;
     pitch: number;
@@ -217,6 +229,32 @@ function analyzeFacePixels(
   }
 }
 
+/**
+ * Computes the passport crop from real head measurements (crown -> chin),
+ * exactly like the official BSI/ICAO template: head height = target ratio of photo height,
+ * small margin above the hair, head horizontally centered, shoulders visible below.
+ */
+export function computePassportCrop(
+  spec: BiometricSpec,
+  crownY: number,
+  chinY: number,
+  centerX: number,
+  imgWidth: number,
+  imgHeight: number
+): CropRect {
+  const headH = Math.max(10, chinY - crownY);
+  const sh = headH / spec.targetFaceHeightRatio;
+  const sw = sh * (spec.widthMm / spec.heightMm);
+  const sx = centerX - sw / 2;
+  const sy = crownY - sh * getTopMarginRatio(spec);
+  const outOfBounds =
+    sx < -sw * 0.03 ||
+    sy < -sh * 0.03 ||
+    sx + sw > imgWidth + sw * 0.03 ||
+    sy + sh > imgHeight + sh * 0.03;
+  return { sx, sy, sw, sh, outOfBounds };
+}
+
 export function evaluateFaceDetection(
   landmarksList: NormalizedLandmark[][] | undefined,
   blendshapesList:
@@ -249,6 +287,7 @@ export function evaluateFaceDetection(
         },
       ],
       cropRect: null,
+      geometry: null,
       pose: { yaw: 0, pitch: 0, roll: 0 },
       metrics: {
         faceHeightRatio: 0,
@@ -277,6 +316,7 @@ export function evaluateFaceDetection(
         },
       ],
       cropRect: null,
+      geometry: null,
       pose: { yaw: 0, pitch: 0, roll: 0 },
       metrics: {
         faceHeightRatio: 0,
@@ -345,24 +385,32 @@ export function evaluateFaceDetection(
   const foreheadY = forehead.y * imgHeight;
   const chinY = chin.y * imgHeight;
   const foreheadToChin = Math.max(10, chinY - foreheadY);
-  // Crown (Scheitel) sits ~22% above upper forehead landmark 10 to preserve full hair
-  const crownY = foreheadY - foreheadToChin * 0.22;
+  // Landmark 10 sits on the upper forehead; the real crown (incl. hair) is ~38% higher.
+  // This estimate is refined later with the segmentation mask (true top of hair).
+  const crownY = foreheadY - foreheadToChin * 0.38;
   const estimatedFaceHeight = chinY - crownY;
+  const faceWidth = Math.max(
+    10,
+    (rightCheekEdge.x - leftCheekEdge.x) * imgWidth
+  );
 
-  // Compute biometric crop rectangle preserving head + neck + shoulders
-  const targetAspect = spec.widthMm / spec.heightMm;
-  const sh = estimatedFaceHeight / spec.targetFaceHeightRatio;
-  const sw = sh * targetAspect;
-  const sx = faceCenterX - sw / 2;
-  const sy = eyeCenterY - sh * spec.targetEyeLineRatio;
-
-  const outOfBounds =
-    sx < -sw * 0.03 ||
-    sy < -sh * 0.03 ||
-    sx + sw > imgWidth + sw * 0.03 ||
-    sy + sh > imgHeight + sh * 0.03;
-
-  const cropRect: CropRect = { sx, sy, sw, sh, outOfBounds };
+  const cropRect: CropRect = computePassportCrop(
+    spec,
+    crownY,
+    chinY,
+    faceCenterX,
+    imgWidth,
+    imgHeight
+  );
+  const { outOfBounds } = cropRect;
+  const geometry: FaceGeometry = {
+    chinY,
+    foreheadY,
+    crownY,
+    centerX: faceCenterX,
+    eyeY: eyeCenterY,
+    faceWidth,
+  };
 
   const rawFaceRatio = estimatedFaceHeight / imgHeight;
   const rawEyeLineRatio = eyeCenterY / imgHeight;
@@ -564,6 +612,7 @@ export function evaluateFaceDetection(
     primaryHint,
     checks,
     cropRect,
+    geometry,
     pose,
     metrics: {
       faceHeightRatio: rawFaceRatio,

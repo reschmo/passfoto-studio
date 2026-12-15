@@ -59,6 +59,7 @@ export default function CameraCapture({
     "loading"
   );
   const [videoAspect, setVideoAspect] = useState<string>("4 / 3");
+  const [streamRes, setStreamRes] = useState<string>("");
   const [analysis, setAnalysis] = useState<BiometricAnalysisResult | null>(
     null
   );
@@ -142,15 +143,40 @@ export default function CameraCapture({
       canvas = null;
     }
 
-    // 2. Fallback: high-resolution video frame capture (always un-mirrored)
+    // 2. Fallback: 3-frame burst averaging for low-noise high-resolution video capture (un-mirrored)
     if (!canvas) {
+      const w = video.videoWidth;
+      const h = video.videoHeight;
       canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext("2d")!;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const frames = 3;
+      const accum = new Float32Array(w * h * 3);
+      for (let f = 0; f < frames; f++) {
+        if (f > 0) {
+          await new Promise((r) => setTimeout(r, 55));
+        }
+        ctx.drawImage(video, 0, 0, w, h);
+        const frameData = ctx.getImageData(0, 0, w, h).data;
+        for (let i = 0, j = 0; i < frameData.length; i += 4, j += 3) {
+          accum[j] += frameData[i];
+          accum[j + 1] += frameData[i + 1];
+          accum[j + 2] += frameData[i + 2];
+        }
+      }
+      const avgImg = ctx.createImageData(w, h);
+      const out = avgImg.data;
+      for (let i = 0, j = 0; i < out.length; i += 4, j += 3) {
+        out[i] = Math.round(accum[j] / frames);
+        out[i + 1] = Math.round(accum[j + 1] / frames);
+        out[i + 2] = Math.round(accum[j + 2] / frames);
+        out[i + 3] = 255;
+      }
+      ctx.putImageData(avgImg, 0, 0);
     }
 
     // 3. Run fresh high-res IMAGE-mode biometric evaluation on the captured photo
@@ -222,13 +248,13 @@ export default function CameraCapture({
         const videoConstraints: MediaTrackConstraints = selectedDeviceId
           ? {
               deviceId: { exact: selectedDeviceId },
-              width: { ideal: 2560, min: 640 },
-              height: { ideal: 1920, min: 480 },
+              width: { ideal: 3840, min: 640 },
+              height: { ideal: 2160, min: 480 },
             }
           : {
               facingMode: { ideal: facingMode },
-              width: { ideal: 2560, min: 640 },
-              height: { ideal: 1920, min: 480 },
+              width: { ideal: 3840, min: 640 },
+              height: { ideal: 2160, min: 480 },
             };
 
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -239,6 +265,24 @@ export default function CameraCapture({
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
+        }
+
+        // Request continuous autofocus, exposure & white balance if camera supports it
+        try {
+          const track = stream.getVideoTracks()?.[0];
+          if (track && typeof track.applyConstraints === "function") {
+            await track.applyConstraints({
+              advanced: [
+                {
+                  focusMode: "continuous",
+                  exposureMode: "continuous",
+                  whiteBalanceMode: "continuous",
+                } as MediaTrackConstraintSet,
+              ],
+            });
+          }
+        } catch {
+          // Not all webcams/browsers support advanced focus/exposure modes
         }
 
         streamRef.current = stream;
@@ -266,6 +310,7 @@ export default function CameraCapture({
           v.onloadedmetadata = () => {
             if (v.videoWidth > 0 && v.videoHeight > 0) {
               setVideoAspect(`${v.videoWidth} / ${v.videoHeight}`);
+              setStreamRes(`${v.videoWidth}×${v.videoHeight}`);
             }
           };
           await v.play();
@@ -408,6 +453,11 @@ export default function CameraCapture({
           ) : (
             <span className="text-xs font-semibold text-white sm:text-slate-700">
               {spec.countryFlag} {spec.documentName}
+              {streamRes && (
+                <span className="ml-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 sm:bg-slate-100 sm:text-slate-600">
+                  {streamRes}
+                </span>
+              )}
             </span>
           )}
 
