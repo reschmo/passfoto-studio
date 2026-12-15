@@ -1,75 +1,28 @@
 import { FilesetResolver, ImageSegmenter } from "@mediapipe/tasks-vision";
+import type { CropRect } from "./biometricAnalyzer";
 
 export interface BgRemovalProgress {
   stage: "loading" | "processing" | "done";
   progress: number; // 0..100
-  engine: "modnet" | "mediapipe";
+  engine: "multiclass" | "fast";
   message: string;
 }
 
 const MEDIAPIPE_WASM_URL = "/mediapipe/wasm";
-const SELFIE_SEGMENTER_MODEL = "/mediapipe/selfie_segmenter.tflite";
+const MULTICLASS_SEGMENTER_MODEL =
+  "/mediapipe/selfie_multiclass_256x256.tflite";
+const FAST_SEGMENTER_MODEL = "/mediapipe/selfie_segmenter.tflite";
 
-let modnetPromise: Promise<{
-  model: any;
-  processor: any;
-  RawImage: any;
-}> | null = null;
+let multiclassPromise: Promise<ImageSegmenter> | null = null;
+let fastPromise: Promise<ImageSegmenter> | null = null;
 
-let mpSegmenterPromise: Promise<ImageSegmenter> | null = null;
-
-async function getModnet(onProgress?: (p: BgRemovalProgress) => void) {
-  if (!modnetPromise) {
-    modnetPromise = (async () => {
-      onProgress?.({
-        stage: "loading",
-        progress: 10,
-        engine: "modnet",
-        message: "KI-Porträtmodell (MODNet) wird geladen...",
-      });
-
-      const { AutoModel, AutoProcessor, RawImage, env } = await import(
-        "@huggingface/transformers"
-      );
-
-      // Ensure browser cache is used and local FS checks are disabled
-      env.allowLocalModels = false;
-      env.useBrowserCache = true;
-
-      // Always use WASM for MODNet: WebGPU in onnxruntime-web produces striped/corrupted
-      // alpha tensors on several desktop & mobile GPUs.
-      const model = await AutoModel.from_pretrained("Xenova/modnet", {
-        dtype: "fp32",
-        device: "wasm",
-        progress_callback: (info: {
-          status?: string;
-          progress?: number;
-        }) => {
-          if (info.status === "progress" && typeof info.progress === "number") {
-            onProgress?.({
-              stage: "loading",
-              progress: Math.min(85, Math.round(10 + info.progress * 0.75)),
-              engine: "modnet",
-              message: `KI-Modell wird geladen (${Math.round(info.progress)}%)...`,
-            });
-          }
-        },
-      });
-
-      const processor = await AutoProcessor.from_pretrained("Xenova/modnet");
-      return { model, processor, RawImage };
-    })();
-  }
-  return modnetPromise;
-}
-
-async function getMediaPipeSegmenter(): Promise<ImageSegmenter> {
-  if (!mpSegmenterPromise) {
-    mpSegmenterPromise = (async () => {
+async function getMulticlassSegmenter(): Promise<ImageSegmenter> {
+  if (!multiclassPromise) {
+    multiclassPromise = (async () => {
       const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
       return await ImageSegmenter.createFromOptions(fileset, {
         baseOptions: {
-          modelAssetPath: SELFIE_SEGMENTER_MODEL,
+          modelAssetPath: MULTICLASS_SEGMENTER_MODEL,
           delegate: "CPU",
         },
         runningMode: "IMAGE",
@@ -78,18 +31,39 @@ async function getMediaPipeSegmenter(): Promise<ImageSegmenter> {
       });
     })();
   }
-  return mpSegmenterPromise;
+  return multiclassPromise;
+}
+
+async function getFastSegmenter(): Promise<ImageSegmenter> {
+  if (!fastPromise) {
+    fastPromise = (async () => {
+      const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+      return await ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: FAST_SEGMENTER_MODEL,
+          delegate: "CPU",
+        },
+        runningMode: "IMAGE",
+        outputCategoryMask: false,
+        outputConfidenceMasks: true,
+      });
+    })();
+  }
+  return fastPromise;
 }
 
 /**
- * Generates an alpha mask canvas (same width/height as sourceCanvas)
- * where alpha channel = foreground confidence (0..255).
+ * Generates a high-quality alpha mask canvas where alpha = foreground (person) confidence (0..255).
+ * Uses Google MediaPipe Multiclass Selfie Segmenter (explicitly separates background from
+ * hair, face-skin, body-skin, clothes, and accessories) with a face-protection guard
+ * so faces are never accidentally erased on webcams or mobile cameras.
  */
 export async function generatePortraitAlphaMask(
   sourceImage: HTMLImageElement | HTMLCanvasElement,
-  preferredEngine: "modnet" | "mediapipe" = "modnet",
-  onProgress?: (p: BgRemovalProgress) => void
-): Promise<{ maskCanvas: HTMLCanvasElement; engine: "modnet" | "mediapipe" }> {
+  preferredEngine: "multiclass" | "fast" = "multiclass",
+  onProgress?: (p: BgRemovalProgress) => void,
+  cropRectHint?: CropRect | null
+): Promise<{ maskCanvas: HTMLCanvasElement; engine: "multiclass" | "fast" }> {
   const srcW =
     sourceImage instanceof HTMLImageElement
       ? sourceImage.naturalWidth
@@ -99,8 +73,8 @@ export async function generatePortraitAlphaMask(
       ? sourceImage.naturalHeight
       : sourceImage.height;
 
-  // Prepare an input canvas capped at 1280px max dimension for fast, sharp matting
-  const maxDim = 1280;
+  // Work at clean 1024px max dimension for sharp edges + fast local execution
+  const maxDim = 1024;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
   const workW = Math.max(1, Math.round(srcW * scale));
   const workH = Math.max(1, Math.round(srcH * scale));
@@ -109,104 +83,121 @@ export async function generatePortraitAlphaMask(
   workCanvas.width = workW;
   workCanvas.height = workH;
   const wCtx = workCanvas.getContext("2d")!;
+  wCtx.imageSmoothingEnabled = true;
+  wCtx.imageSmoothingQuality = "high";
   wCtx.drawImage(sourceImage, 0, 0, workW, workH);
 
-  if (preferredEngine === "modnet") {
+  let usedEngine: "multiclass" | "fast" = preferredEngine;
+  let fgConfidence: Float32Array | null = null;
+
+  if (preferredEngine === "multiclass") {
     try {
-      const { model, processor, RawImage } = await getModnet(onProgress);
+      onProgress?.({
+        stage: "loading",
+        progress: 30,
+        engine: "multiclass",
+        message: "Porträt-KI (Haare, Gesicht & Schultern) wird geladen...",
+      });
+      const segmenter = await getMulticlassSegmenter();
       onProgress?.({
         stage: "processing",
-        progress: 88,
-        engine: "modnet",
-        message: "Haare & Konturen werden präzise freigestellt...",
+        progress: 75,
+        engine: "multiclass",
+        message: "Hintergrund wird präzise entfernt...",
       });
 
-      const rawImg = RawImage.fromCanvas(workCanvas);
-      const { pixel_values } = await processor(rawImg);
-      const { output } = await model({ input: pixel_values });
-
-      const maskRaw = await RawImage.fromTensor(
-        output[0].mul(255).to("uint8")
-      ).resize(workW, workH);
-
-      const maskCanvas = document.createElement("canvas");
-      maskCanvas.width = workW;
-      maskCanvas.height = workH;
-      const mCtx = maskCanvas.getContext("2d")!;
-      const imgData = mCtx.createImageData(workW, workH);
-      const maskData: Uint8Array = maskRaw.data;
-      const channels = maskRaw.channels || 1;
-
-      for (let i = 0, p = 0; i < imgData.data.length; i += 4, p += channels) {
-        const val = maskData[p];
-        // Slight contrast boost on matte to keep solid interior and crisp hair edges
-        const boosted =
-          val < 18 ? 0 : val > 235 ? 255 : Math.min(255, Math.max(0, val));
-        imgData.data[i] = 255;
-        imgData.data[i + 1] = 255;
-        imgData.data[i + 2] = 255;
-        imgData.data[i + 3] = boosted;
+      const result = segmenter.segment(workCanvas);
+      const masks = result.confidenceMasks;
+      if (masks && masks.length >= 2) {
+        // Class 0 is background; foreground = 1 - backgroundConfidence
+        const bgFloat = masks[0].getAsFloat32Array();
+        fgConfidence = new Float32Array(bgFloat.length);
+        for (let i = 0; i < bgFloat.length; i++) {
+          fgConfidence[i] = 1 - bgFloat[i];
+        }
       }
-      mCtx.putImageData(imgData, 0, 0);
-
-      onProgress?.({
-        stage: "done",
-        progress: 100,
-        engine: "modnet",
-        message: "Hintergrund erfolgreich entfernt",
-      });
-
-      return { maskCanvas, engine: "modnet" };
+      masks?.forEach((m) => m.close());
+      result.close();
     } catch (err) {
-      console.warn("MODNet failed, falling back to MediaPipe Segmenter:", err);
-      // Reset cached promise if load failed so retry works later
-      modnetPromise = null;
+      console.warn("Multiclass segmenter failed, falling back to fast:", err);
+      multiclassPromise = null;
+      usedEngine = "fast";
     }
   }
 
-  // Fallback: MediaPipe Selfie Segmenter (ultra-fast ~250 KB)
-  onProgress?.({
-    stage: "loading",
-    progress: 50,
-    engine: "mediapipe",
-    message: "Schnelle KI-Segmentierung läuft...",
-  });
-
-  const segmenter = await getMediaPipeSegmenter();
-  const result = segmenter.segment(workCanvas);
-  const confidenceMask = result.confidenceMasks?.[0];
-  if (!confidenceMask) {
-    throw new Error("Segmentierung lieferte keine Maske");
+  if (!fgConfidence) {
+    usedEngine = "fast";
+    onProgress?.({
+      stage: "loading",
+      progress: 45,
+      engine: "fast",
+      message: "Schnelle Hintergrund-Freistellung läuft...",
+    });
+    const segmenter = await getFastSegmenter();
+    const result = segmenter.segment(workCanvas);
+    const masks = result.confidenceMasks;
+    if (!masks || masks.length === 0) {
+      result.close();
+      throw new Error("Segmentierung lieferte keine Maske");
+    }
+    const rawFg = masks[0].getAsFloat32Array();
+    fgConfidence = new Float32Array(rawFg);
+    masks.forEach((m) => m.close());
+    result.close();
   }
 
-  const floatMask = confidenceMask.getAsFloat32Array();
   const maskCanvas = document.createElement("canvas");
   maskCanvas.width = workW;
   maskCanvas.height = workH;
   const mCtx = maskCanvas.getContext("2d")!;
   const imgData = mCtx.createImageData(workW, workH);
 
-  for (let i = 0, p = 0; p < floatMask.length; i += 4, p++) {
-    const conf = floatMask[p];
-    // Smooth sigmoid-like threshold around 0.45
-    const alpha = Math.round(
-      Math.max(0, Math.min(1, (conf - 0.25) / 0.55)) * 255
-    );
+  // Smooth alpha ramp: eliminates background haze while keeping soft hair transitions
+  for (let i = 0, p = 0; p < fgConfidence.length; i += 4, p++) {
+    const conf = fgConfidence[p];
+    const norm = Math.max(0, Math.min(1, (conf - 0.32) / 0.42));
+    // Smoothstep curve for natural edges
+    const smooth = norm * norm * (3 - 2 * norm);
     imgData.data[i] = 255;
     imgData.data[i + 1] = 255;
     imgData.data[i + 2] = 255;
-    imgData.data[i + 3] = alpha;
+    imgData.data[i + 3] = Math.round(smooth * 255);
   }
   mCtx.putImageData(imgData, 0, 0);
-  confidenceMask.close();
-  result.close();
+
+  // Face-protection guard: guarantee the inner core of the detected face is never erased
+  if (cropRectHint && srcW > 0 && srcH > 0) {
+    const faceCx = ((cropRectHint.sx + cropRectHint.sw * 0.5) / srcW) * workW;
+    const faceCy = ((cropRectHint.sy + cropRectHint.sh * 0.46) / srcH) * workH;
+    const faceRx = (cropRectHint.sw * 0.22 / srcW) * workW;
+    const faceRy = (cropRectHint.sh * 0.24 / srcH) * workH;
+
+    if (faceRx > 8 && faceRy > 8) {
+      const grad = mCtx.createRadialGradient(
+        faceCx,
+        faceCy,
+        Math.min(faceRx, faceRy) * 0.65,
+        faceCx,
+        faceCy,
+        Math.max(faceRx, faceRy)
+      );
+      grad.addColorStop(0, "rgba(255,255,255,1)");
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      mCtx.save();
+      mCtx.fillStyle = grad;
+      mCtx.beginPath();
+      mCtx.ellipse(faceCx, faceCy, faceRx, faceRy, 0, 0, Math.PI * 2);
+      mCtx.fill();
+      mCtx.restore();
+    }
+  }
 
   onProgress?.({
     stage: "done",
     progress: 100,
-    engine: "mediapipe",
+    engine: usedEngine,
     message: "Hintergrund erfolgreich entfernt",
   });
 
-  return { maskCanvas, engine: "mediapipe" };
+  return { maskCanvas, engine: usedEngine };
 }

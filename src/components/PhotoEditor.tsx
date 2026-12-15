@@ -79,8 +79,8 @@ export default function PhotoEditor({
   }));
   const [alphaMaskCanvas, setAlphaMaskCanvas] =
     useState<HTMLCanvasElement | null>(null);
-  const [aiEngine, setAiEngine] = useState<"modnet" | "mediapipe">("modnet");
-  const [usedEngine, setUsedEngine] = useState<"modnet" | "mediapipe" | null>(
+  const [aiEngine, setAiEngine] = useState<"multiclass" | "fast">("multiclass");
+  const [usedEngine, setUsedEngine] = useState<"multiclass" | "fast" | null>(
     null
   );
   const [bgLoading, setBgLoading] = useState(false);
@@ -89,16 +89,18 @@ export default function PhotoEditor({
   const [showOverlay, setShowOverlay] = useState(true);
   const [showBefore, setShowBefore] = useState(false);
   const [customPanelOpen, setCustomPanelOpen] = useState(true);
+  const [showCheckDetails, setShowCheckDetails] = useState(false);
 
   const runBackgroundRemoval = useCallback(
-    async (engine: "modnet" | "mediapipe") => {
+    async (engine: "multiclass" | "fast") => {
       setBgLoading(true);
       setBgError("");
       try {
         const res = await generatePortraitAlphaMask(
           sourceImage,
           engine,
-          (prog) => setBgProgress(prog)
+          (prog) => setBgProgress(prog),
+          analysis?.cropRect
         );
         setAlphaMaskCanvas(res.maskCanvas);
         setUsedEngine(res.engine);
@@ -111,7 +113,7 @@ export default function PhotoEditor({
         setBgLoading(false);
       }
     },
-    [sourceImage]
+    [sourceImage, analysis?.cropRect]
   );
 
   // Automatically remove background and apply Hellgrau standard on open
@@ -475,9 +477,9 @@ export default function PhotoEditor({
             {usedEngine && (
               <span className="rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700">
                 KI:{" "}
-                {usedEngine === "modnet"
-                  ? "MODNet Porträt"
-                  : "MediaPipe Schnell"}
+                {usedEngine === "multiclass"
+                  ? "Porträt-Präzision"
+                  : "Schnell-Modus"}
               </span>
             )}
           </div>
@@ -625,17 +627,17 @@ export default function PhotoEditor({
 
           {adjustments.bgMode !== "original" && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-              <span className="text-slate-500">KI-Qualität:</span>
+              <span className="text-slate-500">KI-Modus:</span>
               <div className="flex gap-1.5">
                 <button
                   type="button"
                   disabled={bgLoading}
                   onClick={() => {
-                    setAiEngine("modnet");
-                    runBackgroundRemoval("modnet");
+                    setAiEngine("multiclass");
+                    runBackgroundRemoval("multiclass");
                   }}
                   className={`rounded-lg border px-2.5 py-1 font-medium ${
-                    aiEngine === "modnet"
+                    aiEngine === "multiclass"
                       ? "border-blue-600 bg-blue-50 text-blue-700"
                       : "border-slate-200 text-slate-600"
                   }`}
@@ -647,11 +649,11 @@ export default function PhotoEditor({
                   type="button"
                   disabled={bgLoading}
                   onClick={() => {
-                    setAiEngine("mediapipe");
-                    runBackgroundRemoval("mediapipe");
+                    setAiEngine("fast");
+                    runBackgroundRemoval("fast");
                   }}
                   className={`rounded-lg border px-2.5 py-1 font-medium ${
-                    aiEngine === "mediapipe"
+                    aiEngine === "fast"
                       ? "border-blue-600 bg-blue-50 text-blue-700"
                       : "border-slate-200 text-slate-600"
                   }`}
@@ -669,68 +671,73 @@ export default function PhotoEditor({
           )}
         </div>
 
-        {/* 2. Biometric Compliance Summary */}
+        {/* 2. Compact 1-Line Biometric Summary (expandable on click so it never wastes space) */}
         {analysis && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <ShieldCheck className="h-5 w-5 text-blue-600" />
-                Biometrie-Prüfung ({spec.countryName})
-              </h3>
-              <span
-                className={`rounded-full px-3 py-1 text-xs font-bold ${
-                  analysis.overallPass
-                    ? "bg-emerald-100 text-emerald-700"
-                    : "bg-red-100 text-red-800"
-                }`}
-              >
-                {analysis.overallPass
-                  ? "Bereit & Pass-konform ✓"
-                  : `Hinweise beachten (${analysis.score}%)`}
-              </span>
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-2">
-              {analysis.checks.map((c) => (
-                <div
-                  key={c.id}
-                  title={c.hint}
-                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs ${
-                    c.passed
-                      ? "border-slate-200/80 bg-white text-slate-800"
-                      : c.status === "error"
-                      ? "border-red-200 bg-red-50/70 text-red-900"
-                      : "border-amber-200 bg-amber-50/70 text-amber-900"
+          <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setShowCheckDetails((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 text-left text-xs"
+            >
+              <div className="flex items-center gap-2">
+                <ShieldCheck
+                  className={`h-4 w-4 shrink-0 ${
+                    analysis.overallPass ? "text-emerald-600" : "text-amber-600"
+                  }`}
+                />
+                <span className="font-bold text-slate-800">
+                  Biometrie-Check ({analysis.checks.filter((c) => c.passed).length}/
+                  {analysis.checks.length} OK)
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    analysis.overallPass
+                      ? "bg-emerald-100 text-emerald-700"
+                      : "bg-amber-100 text-amber-800"
                   }`}
                 >
-                  <div
-                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                  {analysis.overallPass ? "Pass-konform ✓" : "Hinweise"}
+                </span>
+              </div>
+              <span className="flex items-center gap-1 font-medium text-slate-500">
+                {showCheckDetails ? (
+                  <>
+                    Weniger <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    Details <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </span>
+            </button>
+
+            {showCheckDetails && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5">
+                {analysis.checks.map((c) => (
+                  <span
+                    key={c.id}
+                    title={c.hint}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
                       c.passed
-                        ? "bg-emerald-100 text-emerald-600"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                         : c.status === "error"
-                        ? "bg-red-100 text-red-600"
-                        : "bg-amber-100 text-amber-600"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-amber-200 bg-amber-50 text-amber-900"
                     }`}
                   >
                     {c.passed ? (
-                      <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                      <Check className="h-3 w-3 stroke-[2.5]" />
                     ) : c.status === "error" ? (
-                      <XCircle className="h-3.5 w-3.5" />
+                      <XCircle className="h-3 w-3" />
                     ) : (
-                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <AlertTriangle className="h-3 w-3" />
                     )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-semibold leading-tight">{c.label}</div>
-                    {!c.passed && (
-                      <div className="mt-0.5 text-[11px] opacity-85">
-                        {c.hint}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+                    {c.label}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
