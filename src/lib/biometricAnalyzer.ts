@@ -325,32 +325,32 @@ export function evaluateFaceDetection(
   else if (spec.strictNeutralExpression && isSmiling)
     expressionHint = "Bitte nicht lächeln (neutral schauen)";
 
-  // 4. Distance / Framing Check
-  let framingOk = true;
-  let framingHint = "Abstand und Größe optimal";
-  if (isLiveCamera) {
-    // In live camera guide, encourage placing head near ~45% to 75% of screen height with margin
-    if (outOfBounds || rawFaceRatio > 0.78) {
-      framingOk = false;
-      framingHint = "Etwas weiter weg von der Kamera";
-    } else if (rawFaceRatio < 0.30) {
-      framingOk = false;
-      framingHint = "Etwas näher an die Kamera";
-    } else if (Math.abs(faceCenterX / imgWidth - 0.5) > 0.14) {
-      framingOk = false;
-      framingHint = "Gesicht mittig im Oval platzieren";
-    }
-  } else {
-    // Uploaded photo check: ensure enough resolution & margin for crop
-    const minFacePx = 220;
-    if (estimatedFaceHeight < minFacePx) {
-      framingOk = false;
-      framingHint = "Auflösung zu gering — schärferes/näheres Foto nutzen";
-    } else if (outOfBounds) {
-      framingOk = false;
-      framingHint = "Kopf ist zu nah am Bildrand — mehr Abstand nötig";
+  // 4. Resolution & Margin Check
+  const minFacePx = isLiveCamera ? 120 : 220;
+  const resolutionOk =
+    estimatedFaceHeight >= minFacePx && imgWidth >= 360 && imgHeight >= 420;
+  const marginOk = isLiveCamera
+    ? !outOfBounds &&
+      rawFaceRatio <= 0.78 &&
+      rawFaceRatio >= 0.28 &&
+      Math.abs(faceCenterX / imgWidth - 0.5) <= 0.16
+    : !outOfBounds;
+
+  let framingOk = resolutionOk && marginOk;
+  let marginHint = "Genug Rand um Kopf & Schultern";
+  if (!marginOk) {
+    if (isLiveCamera && rawFaceRatio < 0.28) {
+      marginHint = "Etwas näher an die Kamera";
+    } else if (isLiveCamera && Math.abs(faceCenterX / imgWidth - 0.5) > 0.16) {
+      marginHint = "Gesicht mittig im Oval platzieren";
+    } else {
+      marginHint = "Kopf zu nah am Bildrand — etwas mehr Abstand nötig";
     }
   }
+
+  const resolutionHint = resolutionOk
+    ? `${imgWidth} × ${imgHeight} px (ausreichend)`
+    : "Auflösung zu gering — schärferes Foto nutzen";
 
   // 5. Lighting Balance Check
   const lightingBalance = sourceElement
@@ -363,44 +363,70 @@ export function evaluateFaceDetection(
       )
     : 1;
   const lightingOk = lightingBalance >= 0.72;
+  const gazeOk = eyesOpen && Math.abs(pose.yaw) <= 8;
 
   const checks: BiometricCheckItem[] = [
     {
+      id: "face-detected",
+      label: "Gesicht erkannt",
+      passed: true,
+      status: "ok",
+      hint: "Porträt eindeutig erfasst",
+    },
+    {
+      id: "single-person",
+      label: "Nur eine Person",
+      passed: true,
+      status: "ok",
+      hint: "Keine weiteren Personen im Bild",
+    },
+    {
       id: "pose",
-      label: "Kopfhaltung",
+      label: "Gerade Haltung",
       passed: poseOk,
       status: poseOk ? "ok" : "warn",
       hint: poseHint,
     },
     {
-      id: "eyes",
-      label: "Augen geöffnet",
-      passed: eyesOpen,
-      status: eyesOpen ? "ok" : "error",
-      hint: eyesOpen ? "Beide Augen klar sichtbar" : "Bitte Augen ganz öffnen",
+      id: "gaze",
+      label: "Blick in die Kamera",
+      passed: gazeOk,
+      status: gazeOk ? "ok" : "error",
+      hint: !eyesOpen
+        ? "Bitte Augen ganz öffnen"
+        : !gazeOk
+        ? "Direkt frontal in die Linse schauen"
+        : "Augen offen, Blick frontal",
     },
     {
       id: "expression",
-      label: "Gesichtsausdruck",
+      label: "Mund geschlossen",
       passed: expressionOk,
       status: expressionOk ? "ok" : "warn",
-      hint: expressionOk ? "Mund geschlossen, neutral" : expressionHint,
-    },
-    {
-      id: "framing",
-      label: isLiveCamera ? "Position & Abstand" : "Auflösung & Zuschnitt",
-      passed: framingOk,
-      status: framingOk ? "ok" : "error",
-      hint: framingHint,
+      hint: expressionOk ? "Neutraler Gesichtsausdruck" : expressionHint,
     },
     {
       id: "lighting",
-      label: "Ausleuchtung",
+      label: "Gleichmäßige Ausleuchtung",
       passed: lightingOk,
       status: lightingOk ? "ok" : "warn",
       hint: lightingOk
-        ? "Gleichmäßiges Licht"
-        : "Seitlicher Schatten erkannt — bitte frontal beleuchten",
+        ? "Ohne harte Seitenschatten"
+        : "Seitlicher Schatten — bitte frontal beleuchten",
+    },
+    {
+      id: "margin",
+      label: "Mit Rand im Bild",
+      passed: marginOk,
+      status: marginOk ? "ok" : "error",
+      hint: marginHint,
+    },
+    {
+      id: "resolution",
+      label: "Ausreichende Auflösung",
+      passed: resolutionOk,
+      status: resolutionOk ? "ok" : "error",
+      hint: resolutionHint,
     },
   ];
 

@@ -27,10 +27,11 @@ import {
 import type { BackgroundMode } from "@/lib/photoExport";
 import CameraCapture from "@/components/CameraCapture";
 import PhotoEditor from "@/components/PhotoEditor";
+import PhotoProcessingScreen from "@/components/PhotoProcessingScreen";
 import DemoModal, { createDemoPortraitCanvas } from "@/components/DemoModal";
 import ExportAndOrderModal from "@/components/ExportAndOrderModal";
 
-type StudioStep = "select" | "capture" | "edit";
+type StudioStep = "select" | "capture" | "verify" | "edit";
 type CaptureMode = "camera" | "upload";
 
 export default function HomePage() {
@@ -80,7 +81,7 @@ export default function HomePage() {
   ) => {
     setSourceImage(canvas);
     setAnalysis(camAnalysis);
-    setStep("edit");
+    setStep("verify");
   };
 
   const handleFileUpload = async (file: File) => {
@@ -140,7 +141,7 @@ export default function HomePage() {
 
       setSourceImage(img);
       setAnalysis(detected);
-      setStep("edit");
+      setStep("verify");
     } catch (err: any) {
       setUploadError(err?.message || "Foto konnte nicht geladen werden.");
     } finally {
@@ -158,32 +159,60 @@ export default function HomePage() {
       primaryHint: "Demo-Porträt geladen — teste Hintergrund & Zuschnitt!",
       checks: [
         {
+          id: "face-detected",
+          label: "Gesicht erkannt",
+          passed: true,
+          status: "ok",
+          hint: "Porträt eindeutig erfasst",
+        },
+        {
+          id: "single-person",
+          label: "Nur eine Person",
+          passed: true,
+          status: "ok",
+          hint: "Keine weiteren Personen im Bild",
+        },
+        {
           id: "pose",
-          label: "Kopfhaltung",
+          label: "Gerade Haltung",
           passed: true,
           status: "ok",
           hint: "Frontal & gerade",
         },
         {
-          id: "eyes",
-          label: "Augen geöffnet",
+          id: "gaze",
+          label: "Blick in die Kamera",
           passed: true,
           status: "ok",
-          hint: "Klar sichtbar",
+          hint: "Augen offen, Blick frontal",
         },
         {
           id: "expression",
-          label: "Gesichtsausdruck",
+          label: "Mund geschlossen",
           passed: true,
           status: "ok",
-          hint: "Neutral, Mund geschlossen",
+          hint: "Neutraler Gesichtsausdruck",
         },
         {
-          id: "framing",
-          label: "Auflösung & Zuschnitt",
+          id: "lighting",
+          label: "Gleichmäßige Ausleuchtung",
           passed: true,
           status: "ok",
-          hint: "Optimale Biometrie-Größe",
+          hint: "Ohne harte Seitenschatten",
+        },
+        {
+          id: "margin",
+          label: "Mit Rand im Bild",
+          passed: true,
+          status: "ok",
+          hint: "Genug Rand um Kopf & Schultern",
+        },
+        {
+          id: "resolution",
+          label: "Ausreichende Auflösung",
+          passed: true,
+          status: "ok",
+          hint: "900 × 1150 px (ausreichend)",
         },
       ],
       cropRect: {
@@ -245,25 +274,29 @@ export default function HomePage() {
 
       {/* Progress Stepper */}
       <div className="mx-auto max-w-6xl px-4 pt-5 sm:px-6">
-        <div className="flex items-center justify-center gap-2 text-xs font-semibold sm:gap-4">
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-semibold sm:gap-3">
           {[
             { id: "select", num: 1, label: "Land & Dokument" },
             { id: "capture", num: 2, label: "Foto / Upload" },
-            { id: "edit", num: 3, label: "Hintergrund & Export" },
+            { id: "verify", num: 3, label: "Fotoprüfung" },
+            { id: "edit", num: 4, label: "Hintergrund & Export" },
           ].map((s, idx) => {
+            const order = ["select", "capture", "verify", "edit"];
+            const currentIdx = order.indexOf(step);
             const isCurrent = step === s.id;
-            const isDone =
-              (step === "capture" && idx === 0) ||
-              (step === "edit" && idx < 2);
+            const isDone = idx < currentIdx;
+            const isDisabled = (s.id === "verify" || s.id === "edit") && !sourceImage;
             return (
               <React.Fragment key={s.id}>
                 <button
                   type="button"
-                  disabled={s.id === "edit" && !sourceImage}
+                  disabled={isDisabled}
                   onClick={() => {
                     if (s.id === "select") setStep("select");
                     if (s.id === "capture") setStep("capture");
-                    if (s.id === "edit" && sourceImage) setStep("edit");
+                    if ((s.id === "verify" || s.id === "edit") && sourceImage) {
+                      setStep(s.id as StudioStep);
+                    }
                   }}
                   className={`flex items-center gap-2 rounded-full px-3 py-1.5 transition ${
                     isCurrent
@@ -278,8 +311,8 @@ export default function HomePage() {
                   </span>
                   <span>{s.label}</span>
                 </button>
-                {idx < 2 && (
-                  <div className="hidden h-px w-8 bg-slate-300 sm:block" />
+                {idx < 3 && (
+                  <div className="hidden h-px w-6 bg-slate-300 sm:block" />
                 )}
               </React.Fragment>
             );
@@ -548,7 +581,18 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* STEP 3: BACKGROUND EDITOR & EXPORT */}
+        {/* STEP 3: ANIMATED VERIFICATION & 8-POINT CHECK */}
+        {step === "verify" && sourceImage && (
+          <PhotoProcessingScreen
+            sourceImage={sourceImage}
+            spec={activeSpec}
+            analysis={analysis}
+            onContinue={() => setStep("edit")}
+            onRetake={() => setStep("capture")}
+          />
+        )}
+
+        {/* STEP 4: BACKGROUND EDITOR & EXPORT */}
         {step === "edit" && sourceImage && (
           <PhotoEditor
             sourceImage={sourceImage}

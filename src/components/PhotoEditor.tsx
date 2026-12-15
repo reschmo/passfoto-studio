@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
@@ -14,6 +14,7 @@ import {
   Loader2,
   Printer,
   RotateCcw,
+  ShieldCheck,
   Sliders,
   Sparkles,
   XCircle,
@@ -82,6 +83,7 @@ export default function PhotoEditor({
   const [bgProgress, setBgProgress] = useState<BgRemovalProgress | null>(null);
   const [bgError, setBgError] = useState<string>("");
   const [showOverlay, setShowOverlay] = useState(true);
+  const [showBefore, setShowBefore] = useState(false);
   const [showFineTune, setShowFineTune] = useState(false);
   const [customPanelOpen, setCustomPanelOpen] = useState(true);
 
@@ -202,10 +204,12 @@ export default function PhotoEditor({
 
     const rendered = renderPassportPhotoCanvas({
       sourceImage,
-      alphaMaskCanvas,
+      alphaMaskCanvas: showBefore ? null : alphaMaskCanvas,
       spec,
       cropRect: analysis?.cropRect || null,
-      adjustments,
+      adjustments: showBefore
+        ? { ...DEFAULT_ADJUSTMENTS, bgMode: "original" }
+        : adjustments,
       targetWidth: previewW,
       targetHeight: previewH,
     });
@@ -215,7 +219,7 @@ export default function PhotoEditor({
     const ctx = target.getContext("2d")!;
     ctx.clearRect(0, 0, previewW, previewH);
     ctx.drawImage(rendered, 0, 0);
-  }, [sourceImage, alphaMaskCanvas, spec, analysis, adjustments]);
+  }, [sourceImage, alphaMaskCanvas, spec, analysis, adjustments, showBefore]);
 
   const handleProceed = (initialTab: "digital" | "print") => {
     const singleCanvas = renderPassportPhotoCanvas({
@@ -243,25 +247,38 @@ export default function PhotoEditor({
       {/* Left: Live Photo Preview */}
       <div className="flex flex-col items-center lg:col-span-5">
         <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Vorschau • {spec.widthMm} × {spec.heightMm} mm
             </span>
-            <button
-              type="button"
-              onClick={() => setShowOverlay((v) => !v)}
-              className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
-            >
-              {showOverlay ? (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" /> Schablone aus
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5" /> Schablone an
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowBefore((v) => !v)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  showBefore
+                    ? "border-blue-600 bg-blue-50 text-blue-700"
+                    : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {showBefore ? "Bearbeitet" : "Vorher"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOverlay((v) => !v)}
+                className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                {showOverlay ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5" /> Schablone aus
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" /> Schablone an
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <div
@@ -783,45 +800,61 @@ export default function PhotoEditor({
         {/* 3. Biometric Compliance Summary */}
         {analysis && (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                Biometrie-Prüfbericht ({spec.countryName})
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <ShieldCheck className="h-5 w-5 text-blue-600" />
+                Biometrie-Prüfung ({spec.countryName})
               </h3>
               <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                className={`rounded-full px-3 py-1 text-xs font-bold ${
                   analysis.overallPass
-                    ? "bg-emerald-100 text-emerald-800"
+                    ? "bg-emerald-100 text-emerald-700"
                     : "bg-amber-100 text-amber-800"
                 }`}
               >
                 {analysis.overallPass
-                  ? "Pass-konform ✓"
+                  ? "Bereit & Pass-konform ✓"
                   : `Hinweise beachten (${analysis.score}%)`}
               </span>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-2.5 sm:grid-cols-2">
               {analysis.checks.map((c) => (
                 <div
                   key={c.id}
-                  className={`flex items-start gap-2 rounded-xl border p-2.5 text-xs ${
+                  title={c.hint}
+                  className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
                     c.passed
-                      ? "border-emerald-100 bg-emerald-50/70 text-emerald-900"
+                      ? "border-slate-200/80 bg-white text-slate-800"
                       : c.status === "error"
-                      ? "border-red-100 bg-red-50/70 text-red-900"
-                      : "border-amber-100 bg-amber-50/70 text-amber-900"
+                      ? "border-red-200 bg-red-50/70 text-red-900"
+                      : "border-amber-200 bg-amber-50/70 text-amber-900"
                   }`}
                 >
-                  {c.passed ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : c.status === "error" ? (
-                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  )}
-                  <div>
-                    <div className="font-semibold">{c.label}</div>
-                    <div className="text-[11px] opacity-85">{c.hint}</div>
+                  <div
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                      c.passed
+                        ? "bg-emerald-100 text-emerald-600"
+                        : c.status === "error"
+                        ? "bg-red-100 text-red-600"
+                        : "bg-amber-100 text-amber-600"
+                    }`}
+                  >
+                    {c.passed ? (
+                      <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                    ) : c.status === "error" ? (
+                      <XCircle className="h-3.5 w-3.5" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-semibold leading-tight">{c.label}</div>
+                    {!c.passed && (
+                      <div className="mt-0.5 text-[11px] opacity-85">
+                        {c.hint}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
