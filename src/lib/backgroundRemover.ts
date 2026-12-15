@@ -36,12 +36,11 @@ async function getModnet(onProgress?: (p: BgRemovalProgress) => void) {
       env.allowLocalModels = false;
       env.useBrowserCache = true;
 
-      const hasWebGPU =
-        typeof navigator !== "undefined" && "gpu" in navigator;
-
+      // Always use WASM for MODNet: WebGPU in onnxruntime-web produces striped/corrupted
+      // alpha tensors on several desktop & mobile GPUs.
       const model = await AutoModel.from_pretrained("Xenova/modnet", {
         dtype: "fp32",
-        device: hasWebGPU ? "webgpu" : "wasm",
+        device: "wasm",
         progress_callback: (info: {
           status?: string;
           progress?: number;

@@ -6,9 +6,13 @@ import {
   Camera,
   CheckCircle2,
   Loader2,
+  Maximize2,
+  Minimize2,
   RefreshCw,
+  Smartphone,
   SwitchCamera,
   Timer,
+  X,
   XCircle,
 } from "lucide-react";
 import type { BiometricSpec } from "@/lib/biometricSpecs";
@@ -25,21 +29,27 @@ interface CameraCaptureProps {
     capturedCanvas: HTMLCanvasElement,
     analysis: BiometricAnalysisResult | null
   ) => void;
+  onNativePhotoFile?: (file: File) => void;
   onCancel?: () => void;
 }
 
 export default function CameraCapture({
   spec,
   onCapture,
+  onNativePhotoFile,
   onCancel,
 }: CameraCaptureProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const nativeInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastVideoTimeRef = useRef<number>(-1);
   const stableOkSinceRef = useRef<number | null>(null);
 
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [cameraState, setCameraState] = useState<
     "starting" | "ready" | "capturing" | "error"
@@ -54,6 +64,7 @@ export default function CameraCapture({
   );
   const [autoShutter, setAutoShutter] = useState<boolean>(false);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   const stopStream = useCallback(() => {
     if (rafRef.current) {
@@ -66,6 +77,29 @@ export default function CameraCapture({
     }
   }, []);
 
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        const target = containerRef.current || document.documentElement;
+        if (target.requestFullscreen) {
+          await target.requestFullscreen();
+          setIsFullscreen(true);
+        }
+      } else if (document.exitFullscreen) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Fullscreen API not supported (e.g., iOS Safari)
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
   const captureFrame = useCallback(async () => {
     const video = videoRef.current;
     if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
@@ -74,13 +108,27 @@ export default function CameraCapture({
 
     let canvas: HTMLCanvasElement | null = null;
 
-    // 1. Prefer native ImageCapture.takePhoto() for full-resolution sensor quality & true colors (Chrome/Android)
+    // 1. Prefer native ImageCapture.takePhoto() at max sensor resolution & EXIF-aware orientation
     try {
       const track = streamRef.current?.getVideoTracks()?.[0];
       if (track && typeof (window as any).ImageCapture === "function") {
         const ic = new (window as any).ImageCapture(track);
-        const blob: Blob = await ic.takePhoto();
-        const bitmap = await createImageBitmap(blob);
+        let photoSettings: Record<string, number> | undefined;
+        try {
+          const caps = await ic.getPhotoCapabilities();
+          if (caps?.imageWidth?.max && caps?.imageHeight?.max) {
+            photoSettings = {
+              imageWidth: Math.min(3000, caps.imageWidth.max),
+              imageHeight: Math.min(3000, caps.imageHeight.max),
+            };
+          }
+        } catch {
+          photoSettings = undefined;
+        }
+        const blob: Blob = await ic.takePhoto(photoSettings);
+        const bitmap = await createImageBitmap(blob, {
+          imageOrientation: "from-image",
+        });
         canvas = document.createElement("canvas");
         canvas.width = bitmap.width;
         canvas.height = bitmap.height;
@@ -123,9 +171,12 @@ export default function CameraCapture({
         false
       );
     } catch {
-      // keep last live analysis if image landmarker unavailable
+      // keep last live analysis
     }
 
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
     stopStream();
     onCapture(canvas, finalAnalysis);
   }, [analysis, onCapture, spec, stopStream]);
@@ -144,7 +195,7 @@ export default function CameraCapture({
     return () => clearTimeout(timer);
   }, [countdown, captureFrame]);
 
-  // Initialize camera + MediaPipe FaceLandmarker
+  // Initialize camera + enumerate devices + MediaPipe FaceLandmarker
   useEffect(() => {
     let cancelled = false;
 
@@ -168,13 +219,20 @@ export default function CameraCapture({
       }
 
       try {
+        const videoConstraints: MediaTrackConstraints = selectedDeviceId
+          ? {
+              deviceId: { exact: selectedDeviceId },
+              width: { ideal: 2560, min: 640 },
+              height: { ideal: 1920, min: 480 },
+            }
+          : {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 2560, min: 640 },
+              height: { ideal: 1920, min: 480 },
+            };
+
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facingMode },
-            width: { ideal: 1920, min: 640 },
-            height: { ideal: 1080, min: 480 },
-            frameRate: { ideal: 30 },
-          },
+          video: videoConstraints,
           audio: false,
         });
 
@@ -184,6 +242,24 @@ export default function CameraCapture({
         }
 
         streamRef.current = stream;
+
+        // Enumerate all available video devices (for PC/Laptop camera picker)
+        try {
+          const allDevices = await navigator.mediaDevices.enumerateDevices();
+          const cams = allDevices.filter((d) => d.kind === "videoinput");
+          if (!cancelled) {
+            setVideoDevices(cams);
+            const activeTrackDeviceId = stream
+              .getVideoTracks()?.[0]
+              ?.getSettings()?.deviceId;
+            if (!selectedDeviceId && activeTrackDeviceId) {
+              setSelectedDeviceId(activeTrackDeviceId);
+            }
+          }
+        } catch {
+          // ignore enumerateDevices error
+        }
+
         if (videoRef.current) {
           const v = videoRef.current;
           v.srcObject = stream;
@@ -203,12 +279,12 @@ export default function CameraCapture({
             ? "Kamera-Zugriff wurde blockiert. Bitte erlaube den Kamerazugriff in den Browser-Einstellungen."
             : err?.name === "NotFoundError"
             ? "Keine Kamera gefunden. Du kannst stattdessen einfach ein vorhandenes Foto hochladen."
-            : "Kamera konnte nicht gestartet werden. Prüfe Berechtigungen oder lade ein Foto hoch.";
+            : "Kamera konnte nicht gestartet werden. Prüfe Berechtigungen oder wähle eine andere Kamera.";
         setCameraError(msg);
         return;
       }
 
-      // Load FaceLandmarker in parallel
+      // Load FaceLandmarker
       try {
         const landmarker = await getVideoFaceLandmarker();
         if (cancelled) return;
@@ -252,7 +328,7 @@ export default function CameraCapture({
                 stableOkSinceRef.current = null;
               }
             } catch {
-              // Ignore single-frame detection hiccup
+              // ignore single-frame hiccup
             }
           }
           rafRef.current = requestAnimationFrame(loop);
@@ -270,9 +346,8 @@ export default function CameraCapture({
       cancelled = true;
       stopStream();
     };
-  }, [facingMode, spec, stopStream]);
+  }, [facingMode, selectedDeviceId, spec, stopStream]);
 
-  // Trigger countdown when autoShutter is enabled and pose stays green for 900ms
   useEffect(() => {
     if (!autoShutter || countdown !== null) return;
     if (
@@ -291,48 +366,137 @@ export default function CameraCapture({
     : "#f59e0b";
 
   return (
-    <div className="flex flex-col gap-3">
-      {/* Top Status Banner */}
-      <div
-        className={`flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition sm:text-sm ${
-          cameraState === "error"
-            ? "border-red-200 bg-red-50 text-red-800"
-            : analysis?.overallPass
-            ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-            : analysis?.faceDetected
-            ? "border-amber-200 bg-amber-50 text-amber-900"
-            : "border-slate-200 bg-slate-50 text-slate-700"
-        }`}
-      >
-        <div className="flex items-center gap-2">
-          {cameraState === "error" ? (
-            <XCircle className="h-4 w-4 shrink-0 text-red-600 sm:h-5 sm:w-5" />
-          ) : analysis?.overallPass ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 sm:h-5 sm:w-5" />
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-50 flex flex-col bg-slate-950 sm:static sm:z-auto sm:gap-3 sm:bg-transparent"
+    >
+      {/* Hidden native mobile HD camera input (opens Samsung/iOS native HDR camera app) */}
+      {onNativePhotoFile && (
+        <input
+          ref={nativeInputRef}
+          type="file"
+          accept="image/*"
+          capture={facingMode}
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+              stopStream();
+              onNativePhotoFile(f);
+            }
+          }}
+        />
+      )}
+
+      {/* Top Controls: Device Selector (Desktop/Multi-cam) + Status Banner + Close (Mobile) */}
+      <div className="flex flex-col gap-2 bg-slate-950/90 px-3 py-2.5 sm:bg-transparent sm:p-0">
+        <div className="flex items-center justify-between gap-2">
+          {/* Camera Selector Dropdown for Laptop/PC with multiple cameras */}
+          {videoDevices.length > 1 ? (
+            <select
+              value={selectedDeviceId}
+              onChange={(e) => setSelectedDeviceId(e.target.value)}
+              aria-label="Kamera auswählen"
+              className="max-w-[230px] truncate rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white sm:max-w-xs sm:border-slate-300 sm:bg-white sm:text-slate-800"
+            >
+              {videoDevices.map((dev, i) => (
+                <option key={dev.deviceId} value={dev.deviceId}>
+                  {dev.label || `Kamera ${i + 1}`}
+                </option>
+              ))}
+            </select>
           ) : (
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 sm:h-5 sm:w-5" />
+            <span className="text-xs font-semibold text-white sm:text-slate-700">
+              {spec.countryFlag} {spec.documentName}
+            </span>
           )}
-          <span>
-            {cameraState === "error"
-              ? cameraError
-              : aiStatus === "loading"
-              ? "Kamera bereit – Biometrie-Assistent wird geladen..."
-              : analysis?.primaryHint ||
-                "Kopf & Schultern mittig platzieren und direkt in die Linse schauen."}
-          </span>
+
+          <div className="flex items-center gap-1.5">
+            {onNativePhotoFile && (
+              <button
+                type="button"
+                onClick={() => nativeInputRef.current?.click()}
+                className="flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-500"
+                title="Öffnet die native Handy-Kamera-App für maximale HDR-Qualität"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Handy-Kamera (HD)</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="rounded-xl bg-slate-800 p-1.5 text-white hover:bg-slate-700 sm:border sm:border-slate-200 sm:bg-white sm:text-slate-700 sm:hover:bg-slate-50"
+              title="Vollbild umschalten"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </button>
+
+            {onCancel && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (document.fullscreenElement && document.exitFullscreen) {
+                    document.exitFullscreen().catch(() => {});
+                  }
+                  stopStream();
+                  onCancel();
+                }}
+                className="rounded-xl bg-slate-800 p-1.5 text-white hover:bg-slate-700 sm:hidden"
+                aria-label="Kamera schließen"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {analysis?.faceDetected && (
-          <span className="shrink-0 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-bold shadow-xs">
-            {analysis.score}%
-          </span>
-        )}
+        {/* Live Status Banner */}
+        <div
+          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+            cameraState === "error"
+              ? "border-red-300 bg-red-50 text-red-800"
+              : analysis?.overallPass
+              ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+              : analysis?.faceDetected
+              ? "border-amber-300 bg-amber-50 text-amber-900"
+              : "border-slate-700 bg-slate-900 text-slate-200 sm:border-slate-200 sm:bg-slate-50 sm:text-slate-700"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {cameraState === "error" ? (
+              <XCircle className="h-4 w-4 shrink-0 text-red-600" />
+            ) : analysis?.overallPass ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+            )}
+            <span>
+              {cameraState === "error"
+                ? cameraError
+                : aiStatus === "loading"
+                ? "Kamera bereit – Biometrie-Assistent wird geladen..."
+                : analysis?.primaryHint ||
+                  "Kopf & Schultern mittig platzieren und direkt in die Linse schauen."}
+            </span>
+          </div>
+          {analysis?.faceDetected && (
+            <span className="shrink-0 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-bold text-slate-900">
+              {analysis.score}%
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Live Video Viewport (matches real stream aspect ratio, zero cropping mismatch) */}
-      <div className="relative mx-auto w-full max-w-lg overflow-hidden rounded-2xl border-2 border-slate-200 bg-slate-950 shadow-xl">
+      {/* Live Video Viewport — takes full remaining height on mobile, clean card on desktop */}
+      <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-950 sm:mx-auto sm:w-full sm:max-w-lg sm:flex-none sm:rounded-2xl sm:border-2 sm:border-slate-200 sm:shadow-xl">
         <div
-          className="relative mx-auto flex max-h-[55dvh] w-full items-center justify-center bg-slate-950"
+          className="relative flex h-full max-h-full w-full items-center justify-center sm:max-h-[60dvh]"
           style={{ aspectRatio: videoAspect }}
         >
           <video
@@ -374,7 +538,6 @@ export default function CameraCapture({
                 mask="url(#head-shoulders-cutout)"
               />
 
-              {/* Top instruction pill */}
               <rect
                 x="55"
                 y="10"
@@ -398,7 +561,6 @@ export default function CameraCapture({
                   : "↑ Direkt in die Kamera-Linse blicken"}
               </text>
 
-              {/* Head oval */}
               <ellipse
                 cx="150"
                 cy="126"
@@ -410,7 +572,6 @@ export default function CameraCapture({
                 strokeDasharray={analysis?.overallPass ? "none" : "7 5"}
               />
 
-              {/* Soft horizontal eye band (no confusing tiny pupil circles) */}
               <rect
                 x="96"
                 y="108"
@@ -438,7 +599,6 @@ export default function CameraCapture({
                 Augenbereich
               </text>
 
-              {/* Shoulder silhouette guide */}
               <path
                 d="M 54 290 C 60 228, 98 216, 150 216 C 202 216, 240 228, 246 290"
                 fill="none"
@@ -461,7 +621,6 @@ export default function CameraCapture({
             </svg>
           )}
 
-          {/* Countdown Badge */}
           {countdown !== null && countdown > 0 && (
             <div className="absolute inset-0 flex items-center justify-center bg-slate-900/25">
               <div className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500 text-4xl font-extrabold text-white shadow-2xl">
@@ -470,7 +629,6 @@ export default function CameraCapture({
             </div>
           )}
 
-          {/* Capturing / Starting / Error overlays */}
           {(cameraState === "starting" || cameraState === "capturing") && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/90 text-white">
               {cameraState === "capturing" ? (
@@ -501,86 +659,57 @@ export default function CameraCapture({
             </div>
           )}
         </div>
-
-        {/* Compact Camera Controls Bar */}
-        {cameraState === "ready" && (
-          <div className="flex items-center justify-between bg-slate-900 px-4 py-2.5 text-white">
-            <button
-              type="button"
-              onClick={() =>
-                setFacingMode((m) => (m === "user" ? "environment" : "user"))
-              }
-              className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-medium hover:bg-slate-700"
-              title="Kamera wechseln"
-            >
-              <SwitchCamera className="h-4 w-4" />
-              <span className="hidden sm:inline">
-                {facingMode === "user" ? "Rückkamera" : "Frontkamera"}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={captureFrame}
-              className={`flex h-13 w-13 items-center justify-center rounded-full border-4 transition active:scale-95 ${
-                analysis?.overallPass
-                  ? "border-emerald-300 bg-emerald-500 hover:bg-emerald-400"
-                  : "border-white/75 bg-white text-slate-900 hover:bg-slate-100"
-              }`}
-              title="Foto aufnehmen"
-            >
-              <Camera
-                className={`h-5 w-5 ${
-                  analysis?.overallPass ? "text-white" : "text-slate-900"
-                }`}
-              />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setAutoShutter((v) => !v);
-                setCountdown(null);
-              }}
-              className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
-                autoShutter
-                  ? "bg-emerald-600 text-white"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
-              title="Automatisch auslösen wenn alles grün ist"
-            >
-              <Timer className="h-4 w-4" />
-              <span>Auto</span>
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* Live Biometric Checklist Pills */}
-      {analysis?.faceDetected && (
-        <div className="mx-auto grid w-full max-w-lg grid-cols-2 gap-1.5 sm:grid-cols-4">
-          {analysis.checks
-            .filter(
-              (c) => c.id !== "face-detected" && c.id !== "single-person"
-            )
-            .slice(0, 4)
-            .map((c) => (
-              <div
-                key={c.id}
-                className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] ${
-                  c.passed
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                    : "border-amber-200 bg-amber-50 text-amber-900"
-                }`}
-              >
-                {c.passed ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                ) : (
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                )}
-                <span className="truncate font-medium">{c.label}</span>
-              </div>
-            ))}
+      {/* Bottom Shutter & Switch Bar */}
+      {cameraState === "ready" && (
+        <div className="flex items-center justify-between bg-slate-900 px-5 py-3 text-white sm:mx-auto sm:w-full sm:max-w-lg sm:rounded-2xl">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDeviceId("");
+              setFacingMode((m) => (m === "user" ? "environment" : "user"));
+            }}
+            className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-medium hover:bg-slate-700"
+            title="Kamera wechseln"
+          >
+            <SwitchCamera className="h-4 w-4" />
+            <span>{facingMode === "user" ? "Rück" : "Front"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={captureFrame}
+            className={`flex h-14 w-14 items-center justify-center rounded-full border-4 transition active:scale-95 ${
+              analysis?.overallPass
+                ? "border-emerald-300 bg-emerald-500 hover:bg-emerald-400"
+                : "border-white/75 bg-white text-slate-900 hover:bg-slate-100"
+            }`}
+            title="Foto aufnehmen"
+          >
+            <Camera
+              className={`h-6 w-6 ${
+                analysis?.overallPass ? "text-white" : "text-slate-900"
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAutoShutter((v) => !v);
+              setCountdown(null);
+            }}
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+              autoShutter
+                ? "bg-emerald-600 text-white"
+                : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+            }`}
+            title="Automatisch auslösen wenn alles grün ist"
+          >
+            <Timer className="h-4 w-4" />
+            <span>Auto</span>
+          </button>
         </div>
       )}
     </div>

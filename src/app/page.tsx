@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -42,6 +42,11 @@ export default function HomePage() {
     useState<string>("de-fuehrerschein");
   const [step, setStep] = useState<StudioStep>("select");
   const [captureMode, setCaptureMode] = useState<CaptureMode>("camera");
+
+  // Always jump cleanly to top when changing studio step (especially important on mobile)
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [step]);
 
   const [sourceImage, setSourceImage] = useState<
     HTMLImageElement | HTMLCanvasElement | null
@@ -191,8 +196,8 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100">
-      {/* Top Navbar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+      {/* Top Navbar (non-sticky so mobile screens keep maximum vertical space) */}
+      <header className="border-b border-slate-200/80 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
           <button
             type="button"
@@ -486,6 +491,7 @@ export default function HomePage() {
               <CameraCapture
                 spec={activeSpec}
                 onCapture={handleCameraCapture}
+                onNativePhotoFile={handleFileUpload}
                 onCancel={() => setCaptureMode("upload")}
               />
             ) : (

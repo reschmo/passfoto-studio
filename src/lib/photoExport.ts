@@ -128,12 +128,14 @@ export function renderPassportPhotoCanvas(params: {
   fgCtx.imageSmoothingEnabled = true;
   fgCtx.imageSmoothingQuality = "high";
 
-  // Helper to draw transformed source onto a canvas
+  // Helper to draw transformed source (or downscaled mask mapped to source dimensions)
   const drawTransformed = (
     targetCtx: CanvasRenderingContext2D,
     img: CanvasImageSource,
     imgW: number,
-    imgH: number
+    imgH: number,
+    destLogicalW = imgW,
+    destLogicalH = imgH
   ) => {
     targetCtx.save();
     targetCtx.imageSmoothingEnabled = true;
@@ -152,8 +154,8 @@ export function renderPassportPhotoCanvas(params: {
       imgH,
       -centerX * scaleX,
       -centerY * scaleY,
-      imgW * scaleX,
-      imgH * scaleY
+      destLogicalW * scaleX,
+      destLogicalH * scaleY
     );
     targetCtx.restore();
   };
@@ -183,7 +185,9 @@ export function renderPassportPhotoCanvas(params: {
       mCtx,
       alphaMaskCanvas,
       alphaMaskCanvas.width,
-      alphaMaskCanvas.height
+      alphaMaskCanvas.height,
+      srcW,
+      srcH
     );
     mCtx.filter = "none";
 
