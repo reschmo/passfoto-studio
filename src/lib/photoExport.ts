@@ -90,6 +90,8 @@ export function renderPassportPhotoCanvas(params: {
   outCanvas.width = targetWidth;
   outCanvas.height = targetHeight;
   const ctx = outCanvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
   // 1. Determine base crop rectangle
   let baseCrop: { sx: number; sy: number; sw: number; sh: number };
@@ -123,6 +125,8 @@ export function renderPassportPhotoCanvas(params: {
   fgCanvas.width = targetWidth;
   fgCanvas.height = targetHeight;
   const fgCtx = fgCanvas.getContext("2d")!;
+  fgCtx.imageSmoothingEnabled = true;
+  fgCtx.imageSmoothingQuality = "high";
 
   // Helper to draw transformed source onto a canvas
   const drawTransformed = (
@@ -132,6 +136,8 @@ export function renderPassportPhotoCanvas(params: {
     imgH: number
   ) => {
     targetCtx.save();
+    targetCtx.imageSmoothingEnabled = true;
+    targetCtx.imageSmoothingQuality = "high";
     targetCtx.translate(targetWidth / 2, targetHeight / 2);
     if (adjustments.rotationDeg !== 0) {
       targetCtx.rotate((adjustments.rotationDeg * Math.PI) / 180);
@@ -152,10 +158,12 @@ export function renderPassportPhotoCanvas(params: {
     targetCtx.restore();
   };
 
-  // Apply brightness/contrast filter to foreground
-  const bVal = 100 + adjustments.brightness;
-  const cVal = 100 + adjustments.contrast;
-  fgCtx.filter = `brightness(${bVal}%) contrast(${cVal}%)`;
+  // Only apply canvas filter when brightness/contrast actually differ (preserves native color fidelity)
+  if (adjustments.brightness !== 0 || adjustments.contrast !== 0) {
+    const bVal = 100 + adjustments.brightness;
+    const cVal = 100 + adjustments.contrast;
+    fgCtx.filter = `brightness(${bVal}%) contrast(${cVal}%)`;
+  }
   drawTransformed(fgCtx, sourceImage, srcW, srcH);
   fgCtx.filter = "none";
 

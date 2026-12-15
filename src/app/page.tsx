@@ -28,7 +28,7 @@ import type { BackgroundMode } from "@/lib/photoExport";
 import CameraCapture from "@/components/CameraCapture";
 import PhotoEditor from "@/components/PhotoEditor";
 import PhotoProcessingScreen from "@/components/PhotoProcessingScreen";
-import DemoModal, { createDemoPortraitCanvas } from "@/components/DemoModal";
+import DemoModal from "@/components/DemoModal";
 import ExportAndOrderModal from "@/components/ExportAndOrderModal";
 
 type StudioStep = "select" | "capture" | "verify" | "edit";
@@ -149,87 +149,44 @@ export default function HomePage() {
     }
   };
 
-  const handleUseDemo = (demoCanvas: HTMLCanvasElement) => {
-    setSourceImage(demoCanvas);
-    setAnalysis({
-      faceDetected: true,
-      multipleFaces: false,
-      overallPass: true,
-      score: 100,
-      primaryHint: "Demo-Porträt geladen — teste Hintergrund & Zuschnitt!",
-      checks: [
-        {
-          id: "face-detected",
-          label: "Gesicht erkannt",
-          passed: true,
-          status: "ok",
-          hint: "Porträt eindeutig erfasst",
-        },
-        {
-          id: "single-person",
-          label: "Nur eine Person",
-          passed: true,
-          status: "ok",
-          hint: "Keine weiteren Personen im Bild",
-        },
-        {
-          id: "pose",
-          label: "Gerade Haltung",
-          passed: true,
-          status: "ok",
-          hint: "Frontal & gerade",
-        },
-        {
-          id: "gaze",
-          label: "Blick in die Kamera",
-          passed: true,
-          status: "ok",
-          hint: "Augen offen, Blick frontal",
-        },
-        {
-          id: "expression",
-          label: "Mund geschlossen",
-          passed: true,
-          status: "ok",
-          hint: "Neutraler Gesichtsausdruck",
-        },
-        {
-          id: "lighting",
-          label: "Gleichmäßige Ausleuchtung",
-          passed: true,
-          status: "ok",
-          hint: "Ohne harte Seitenschatten",
-        },
-        {
-          id: "margin",
-          label: "Mit Rand im Bild",
-          passed: true,
-          status: "ok",
-          hint: "Genug Rand um Kopf & Schultern",
-        },
-        {
-          id: "resolution",
-          label: "Ausreichende Auflösung",
-          passed: true,
-          status: "ok",
-          hint: "900 × 1150 px (ausreichend)",
-        },
-      ],
-      cropRect: {
-        sx: 120,
-        sy: 110,
-        sw: 660,
-        sh: Math.round((660 * activeSpec.heightMm) / activeSpec.widthMm),
-        outOfBounds: false,
-      },
-      pose: { yaw: 0, pitch: 0, roll: 0 },
-      metrics: {
-        faceHeightRatio: 0.72,
-        eyeLineRatio: 0.43,
-        lightingBalance: 0.96,
-      },
-    });
-    setStep("edit");
+  const [demoLoading, setDemoLoading] = useState(false);
+
+  const handleUseDemo = async () => {
+    setDemoLoading(true);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Demo-Foto konnte nicht geladen werden."));
+        el.src = "/demo-portrait.jpg";
+      });
+
+      let detected: BiometricAnalysisResult | null = null;
+      try {
+        const landmarker = await getImageFaceLandmarker();
+        const res = landmarker.detect(img);
+        detected = evaluateFaceDetection(
+          res.faceLandmarks,
+          res.faceBlendshapes,
+          res.facialTransformationMatrixes,
+          img.naturalWidth,
+          img.naturalHeight,
+          activeSpec,
+          img,
+          undefined,
+          false,
+          false
+        );
+      } catch {
+        detected = null;
+      }
+
+      setSourceImage(img);
+      setAnalysis(detected);
+      setStep("verify");
+    } finally {
+      setDemoLoading(false);
+    }
   };
 
   return (
@@ -465,11 +422,18 @@ export default function HomePage() {
 
                 <button
                   type="button"
-                  onClick={() => handleUseDemo(createDemoPortraitCanvas())}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-200"
+                  disabled={demoLoading}
+                  onClick={handleUseDemo}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 disabled:opacity-60"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-                  Ohne Kamera testen (Demo-Foto laden)
+                  {demoLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                  )}
+                  {demoLoading
+                    ? "Demo-Foto wird geprüft..."
+                    : "Ohne Kamera testen (Demo-Foto laden)"}
                 </button>
               </div>
             </div>
@@ -619,12 +583,12 @@ export default function HomePage() {
 
       <ExportAndOrderModal
         open={exportOpen}
+        mode={exportInitialTab}
         onClose={() => setExportOpen(false)}
         spec={activeSpec}
         singleCanvas={exportSingleCanvas}
         printSheetCanvas={exportSheetCanvas}
         bgMode={exportBgMode}
-        initialTab={exportInitialTab}
       />
     </div>
   );

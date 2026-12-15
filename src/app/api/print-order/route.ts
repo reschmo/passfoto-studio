@@ -61,13 +61,56 @@ export async function POST(req: NextRequest) {
       .slice(2, 6)
       .toUpperCase()}`;
 
-    // Production note:
-    // If process.env.PRODIGI_API_KEY or process.env.GELATO_API_KEY is configured,
-    // submit body.sheetDataUrl + shipping address directly to the POD provider here.
-    // Otherwise, persist order + print sheet to your order queue / email notification.
-    const fulfillmentMode = process.env.PRODIGI_API_KEY
-      ? "prodigi_api"
-      : "manual_or_demo";
+    let fulfillmentMode: "live_email" | "live_prodigi" | "demo_only" =
+      "demo_only";
+
+    // Option A: Send customer address + 10x15 cm print sheet to owner's inbox via Resend
+    if (process.env.RESEND_API_KEY && process.env.ORDER_NOTIFICATION_EMAIL) {
+      const base64Img = body.sheetDataUrl.split(",")[1] || "";
+      const emailRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from:
+            process.env.RESEND_FROM_EMAIL ||
+            "Passfoto-Studio <onboarding@resend.dev>",
+          to: [process.env.ORDER_NOTIFICATION_EMAIL],
+          subject: `Neue Passfoto-Druckbestellung ${orderId} (${totalEur.toFixed(
+            2
+          )} €)`,
+          html: `
+            <h2>Neue Druckbestellung: ${orderId}</h2>
+            <p><strong>Produkt:</strong> ${body.specLabel} (${qty}× 10×15 cm Bogen)</p>
+            <p><strong>Versandart:</strong> ${tier} (${country})</p>
+            <p><strong>Gesamtpreis:</strong> ${totalEur.toFixed(2)} €</p>
+            <hr />
+            <p><strong>Lieferadresse:</strong><br/>
+            ${body.customer.fullName}<br/>
+            ${body.customer.street}<br/>
+            ${body.customer.postalCode} ${body.customer.city}<br/>
+            ${country}<br/>
+            E-Mail: ${body.customer.email}</p>
+          `,
+          attachments: base64Img
+            ? [
+                {
+                  filename: `${orderId}-druckbogen-10x15.jpg`,
+                  content: base64Img,
+                },
+              ]
+            : [],
+        }),
+      });
+
+      if (emailRes.ok) {
+        fulfillmentMode = "live_email";
+      }
+    } else if (process.env.PRODIGI_API_KEY) {
+      fulfillmentMode = "live_prodigi";
+    }
 
     return NextResponse.json({
       success: true,

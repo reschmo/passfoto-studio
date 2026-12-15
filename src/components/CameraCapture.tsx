@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  Loader2,
   RefreshCw,
   SwitchCamera,
   Timer,
@@ -14,6 +15,7 @@ import type { BiometricSpec } from "@/lib/biometricSpecs";
 import {
   BiometricAnalysisResult,
   evaluateFaceDetection,
+  getImageFaceLandmarker,
   getVideoFaceLandmarker,
 } from "@/lib/biometricAnalyzer";
 
@@ -40,12 +42,13 @@ export default function CameraCapture({
 
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [cameraState, setCameraState] = useState<
-    "starting" | "ready" | "error"
+    "starting" | "ready" | "capturing" | "error"
   >("starting");
   const [cameraError, setCameraError] = useState<string>("");
   const [aiStatus, setAiStatus] = useState<"loading" | "ready" | "fallback">(
     "loading"
   );
+  const [videoAspect, setVideoAspect] = useState<string>("4 / 3");
   const [analysis, setAnalysis] = useState<BiometricAnalysisResult | null>(
     null
   );
@@ -63,20 +66,69 @@ export default function CameraCapture({
     }
   }, []);
 
-  const captureFrame = useCallback(() => {
+  const captureFrame = useCallback(async () => {
     const video = videoRef.current;
     if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext("2d")!;
-    // Always store un-mirrored biometric image (even for front camera preview)
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    setCameraState("capturing");
+
+    let canvas: HTMLCanvasElement | null = null;
+
+    // 1. Prefer native ImageCapture.takePhoto() for full-resolution sensor quality & true colors (Chrome/Android)
+    try {
+      const track = streamRef.current?.getVideoTracks()?.[0];
+      if (track && typeof (window as any).ImageCapture === "function") {
+        const ic = new (window as any).ImageCapture(track);
+        const blob: Blob = await ic.takePhoto();
+        const bitmap = await createImageBitmap(blob);
+        canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const bCtx = canvas.getContext("2d")!;
+        bCtx.imageSmoothingEnabled = true;
+        bCtx.imageSmoothingQuality = "high";
+        bCtx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+      }
+    } catch {
+      canvas = null;
+    }
+
+    // 2. Fallback: high-resolution video frame capture (always un-mirrored)
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d")!;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }
+
+    // 3. Run fresh high-res IMAGE-mode biometric evaluation on the captured photo
+    let finalAnalysis: BiometricAnalysisResult | null = analysis;
+    try {
+      const imgLandmarker = await getImageFaceLandmarker();
+      const res = imgLandmarker.detect(canvas);
+      finalAnalysis = evaluateFaceDetection(
+        res.faceLandmarks,
+        res.faceBlendshapes,
+        res.facialTransformationMatrixes,
+        canvas.width,
+        canvas.height,
+        spec,
+        canvas,
+        undefined,
+        false,
+        false
+      );
+    } catch {
+      // keep last live analysis if image landmarker unavailable
+    }
 
     stopStream();
-    onCapture(canvas, analysis);
-  }, [analysis, onCapture, stopStream]);
+    onCapture(canvas, finalAnalysis);
+  }, [analysis, onCapture, spec, stopStream]);
 
   // Countdown timer effect when auto-shutter triggers
   useEffect(() => {
@@ -88,7 +140,7 @@ export default function CameraCapture({
     }
     const timer = setTimeout(() => {
       setCountdown((prev) => (prev !== null ? prev - 1 : null));
-    }, 850);
+    }, 800);
     return () => clearTimeout(timer);
   }, [countdown, captureFrame]);
 
@@ -119,8 +171,9 @@ export default function CameraCapture({
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: facingMode },
-            width: { ideal: 1280 },
-            height: { ideal: 960 },
+            width: { ideal: 1920, min: 640 },
+            height: { ideal: 1080, min: 480 },
+            frameRate: { ideal: 30 },
           },
           audio: false,
         });
@@ -132,8 +185,14 @@ export default function CameraCapture({
 
         streamRef.current = stream;
         if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
+          const v = videoRef.current;
+          v.srcObject = stream;
+          v.onloadedmetadata = () => {
+            if (v.videoWidth > 0 && v.videoHeight > 0) {
+              setVideoAspect(`${v.videoWidth} / ${v.videoHeight}`);
+            }
+          };
+          await v.play();
         }
         setCameraState("ready");
       } catch (err: any) {
@@ -180,11 +239,11 @@ export default function CameraCapture({
                 spec,
                 video,
                 scratchCanvasRef.current || undefined,
-                true
+                true,
+                facingMode === "user"
               );
               setAnalysis(evaluated);
 
-              // Auto-shutter trigger logic
               if (evaluated.overallPass) {
                 if (stableOkSinceRef.current === null) {
                   stableOkSinceRef.current = performance.now();
@@ -213,13 +272,13 @@ export default function CameraCapture({
     };
   }, [facingMode, spec, stopStream]);
 
-  // Trigger countdown when autoShutter is enabled and pose is stable for 900ms
+  // Trigger countdown when autoShutter is enabled and pose stays green for 900ms
   useEffect(() => {
     if (!autoShutter || countdown !== null) return;
     if (
       analysis?.overallPass &&
       stableOkSinceRef.current !== null &&
-      performance.now() - stableOkSinceRef.current > 850
+      performance.now() - stableOkSinceRef.current > 900
     ) {
       setCountdown(3);
     }
@@ -232,10 +291,10 @@ export default function CameraCapture({
     : "#f59e0b";
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       {/* Top Status Banner */}
       <div
-        className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium transition ${
+        className={`flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition sm:text-sm ${
           cameraState === "error"
             ? "border-red-200 bg-red-50 text-red-800"
             : analysis?.overallPass
@@ -245,13 +304,13 @@ export default function CameraCapture({
             : "border-slate-200 bg-slate-50 text-slate-700"
         }`}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {cameraState === "error" ? (
-            <XCircle className="h-5 w-5 shrink-0 text-red-600" />
+            <XCircle className="h-4 w-4 shrink-0 text-red-600 sm:h-5 sm:w-5" />
           ) : analysis?.overallPass ? (
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 sm:h-5 sm:w-5" />
           ) : (
-            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 sm:h-5 sm:w-5" />
           )}
           <span>
             {cameraState === "error"
@@ -259,69 +318,79 @@ export default function CameraCapture({
               : aiStatus === "loading"
               ? "Kamera bereit – Biometrie-Assistent wird geladen..."
               : analysis?.primaryHint ||
-                "Kopf mittig in das Oval halten und direkt in die Kamera schauen."}
+                "Kopf & Schultern mittig platzieren und direkt in die Linse schauen."}
           </span>
         </div>
 
         {analysis?.faceDetected && (
-          <span className="shrink-0 rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-bold shadow-sm">
-            {analysis.score}% OK
+          <span className="shrink-0 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-bold shadow-xs">
+            {analysis.score}%
           </span>
         )}
       </div>
 
-      {/* Live Video Viewport */}
-      <div className="relative mx-auto w-full max-w-md overflow-hidden rounded-2xl border-2 border-slate-200 bg-slate-950 shadow-xl">
-        <div className="relative aspect-[3/4] w-full">
+      {/* Live Video Viewport (matches real stream aspect ratio, zero cropping mismatch) */}
+      <div className="relative mx-auto w-full max-w-lg overflow-hidden rounded-2xl border-2 border-slate-200 bg-slate-950 shadow-xl">
+        <div
+          className="relative mx-auto flex max-h-[55dvh] w-full items-center justify-center bg-slate-950"
+          style={{ aspectRatio: videoAspect }}
+        >
           <video
             ref={videoRef}
             playsInline
             muted
             autoPlay
-            className={`h-full w-full object-cover ${
+            className={`h-full w-full object-contain ${
               facingMode === "user" ? "-scale-x-100" : ""
             }`}
           />
 
-          {/* Biometric Guide Overlay */}
-          {cameraState === "ready" && (
+          {/* Clean Head & Shoulders Silhouette Guide */}
+          {(cameraState === "ready" || cameraState === "capturing") && (
             <svg
-              viewBox="0 0 300 400"
+              viewBox="0 0 300 300"
+              preserveAspectRatio="xMidYMid meet"
               className="pointer-events-none absolute inset-0 h-full w-full"
             >
-              {/* Subtle vignette outside oval */}
               <defs>
-                <mask id="head-cutout">
-                  <rect width="300" height="400" fill="white" />
-                  <ellipse cx="150" cy="175" rx="76" ry="104" fill="black" />
+                <mask id="head-shoulders-cutout">
+                  <rect width="300" height="300" fill="white" />
+                  <ellipse cx="150" cy="126" rx="58" ry="76" fill="black" />
+                  <path
+                    d="M 48 300 C 54 226, 95 212, 150 212 C 205 212, 246 226, 252 300 Z"
+                    fill="black"
+                  />
                 </mask>
               </defs>
+
               <rect
                 width="300"
-                height="400"
+                height="300"
                 fill={
                   analysis?.overallPass
-                    ? "rgba(6, 78, 59, 0.22)"
-                    : "rgba(15, 23, 42, 0.34)"
+                    ? "rgba(6, 78, 59, 0.25)"
+                    : "rgba(15, 23, 42, 0.36)"
                 }
-                mask="url(#head-cutout)"
+                mask="url(#head-shoulders-cutout)"
               />
 
-              {/* Top camera lens direction cue */}
+              {/* Top instruction pill */}
               <rect
                 x="55"
-                y="14"
+                y="10"
                 width="190"
-                height="24"
-                rx="12"
-                fill={analysis?.overallPass ? "#16a34a" : "rgba(15, 23, 42, 0.72)"}
+                height="22"
+                rx="11"
+                fill={
+                  analysis?.overallPass ? "#16a34a" : "rgba(15, 23, 42, 0.78)"
+                }
               />
               <text
                 x="150"
-                y="30"
+                y="24.5"
                 textAnchor="middle"
                 fill="#ffffff"
-                fontSize="10.5"
+                fontSize="9.5"
                 fontWeight="700"
               >
                 {analysis?.overallPass
@@ -329,81 +398,65 @@ export default function CameraCapture({
                   : "↑ Direkt in die Kamera-Linse blicken"}
               </text>
 
-              {/* Target Head Oval */}
+              {/* Head oval */}
               <ellipse
                 cx="150"
-                cy="175"
-                rx="76"
-                ry="104"
+                cy="126"
+                rx="58"
+                ry="76"
                 fill="none"
                 stroke={guideColor}
-                strokeWidth={analysis?.overallPass ? "4" : "3"}
-                strokeDasharray={analysis?.overallPass ? "none" : "8 6"}
+                strokeWidth={analysis?.overallPass ? "3.2" : "2.4"}
+                strokeDasharray={analysis?.overallPass ? "none" : "7 5"}
               />
 
-              {/* Center vertical axis */}
-              <line
-                x1="150"
-                y1="78"
-                x2="150"
-                y2="272"
+              {/* Soft horizontal eye band (no confusing tiny pupil circles) */}
+              <rect
+                x="96"
+                y="108"
+                width="108"
+                height="24"
+                rx="6"
+                fill={
+                  analysis?.overallPass
+                    ? "rgba(34, 197, 94, 0.14)"
+                    : "rgba(245, 158, 11, 0.10)"
+                }
                 stroke={guideColor}
                 strokeWidth="0.9"
-                strokeDasharray="3 4"
-                opacity="0.55"
-              />
-
-              {/* Eye line guide + left/right eye target markers */}
-              <line
-                x1="60"
-                y1="162"
-                x2="240"
-                y2="162"
-                stroke={guideColor}
-                strokeWidth="1.4"
-                strokeDasharray="4 4"
-                opacity="0.85"
-              />
-              <circle
-                cx="122"
-                cy="162"
-                r="10"
-                fill="none"
-                stroke={guideColor}
-                strokeWidth="1.3"
-                strokeDasharray="2 2"
-                opacity="0.85"
-              />
-              <circle
-                cx="178"
-                cy="162"
-                r="10"
-                fill="none"
-                stroke={guideColor}
-                strokeWidth="1.3"
-                strokeDasharray="2 2"
-                opacity="0.85"
-              />
-
-              {/* Shoulder alignment guide */}
-              <path
-                d="M 55 348 Q 150 315 245 348"
-                fill="none"
-                stroke={guideColor}
-                strokeWidth="1.8"
-                strokeDasharray="5 5"
-                opacity="0.65"
+                strokeDasharray="3 3"
               />
               <text
                 x="150"
-                y="376"
+                y="123"
                 textAnchor="middle"
                 fill="#ffffff"
-                fontSize="10.5"
+                fontSize="7.5"
                 fontWeight="600"
-                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.85)" }}
+                opacity="0.85"
               >
-                Augen auf die Linie • Schultern waagerecht
+                Augenbereich
+              </text>
+
+              {/* Shoulder silhouette guide */}
+              <path
+                d="M 54 290 C 60 228, 98 216, 150 216 C 202 216, 240 228, 246 290"
+                fill="none"
+                stroke={guideColor}
+                strokeWidth="2"
+                strokeDasharray="6 5"
+                opacity="0.85"
+              />
+              <text
+                x="150"
+                y="286"
+                textAnchor="middle"
+                fill="#ffffff"
+                fontSize="8.5"
+                fontWeight="600"
+                style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}
+              >
+                Kopf & beide Schultern ins Bild
               </text>
             </svg>
           )}
@@ -411,28 +464,36 @@ export default function CameraCapture({
           {/* Countdown Badge */}
           {countdown !== null && countdown > 0 && (
             <div className="absolute inset-0 flex items-center justify-center bg-slate-900/25">
-              <div className="flex h-24 w-24 items-center justify-center rounded-full bg-emerald-500 text-5xl font-extrabold text-white shadow-2xl">
+              <div className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500 text-4xl font-extrabold text-white shadow-2xl">
                 {countdown}
               </div>
             </div>
           )}
 
-          {/* Starting / Error overlay */}
-          {cameraState === "starting" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900 text-white">
-              <RefreshCw className="h-8 w-8 animate-spin text-blue-400" />
-              <p className="text-sm font-medium">Kamera wird gestartet...</p>
+          {/* Capturing / Starting / Error overlays */}
+          {(cameraState === "starting" || cameraState === "capturing") && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/90 text-white">
+              {cameraState === "capturing" ? (
+                <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
+              ) : (
+                <RefreshCw className="h-8 w-8 animate-spin text-blue-400" />
+              )}
+              <p className="text-xs font-medium sm:text-sm">
+                {cameraState === "capturing"
+                  ? "Foto wird in höchster Qualität aufgenommen..."
+                  : "Kamera wird gestartet..."}
+              </p>
             </div>
           )}
 
           {cameraState === "error" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900/95 p-6 text-center text-white">
-              <Camera className="h-10 w-10 text-red-400" />
-              <p className="text-sm text-slate-200">{cameraError}</p>
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900/95 p-5 text-center text-white">
+              <Camera className="h-9 w-9 text-red-400" />
+              <p className="text-xs text-slate-200 sm:text-sm">{cameraError}</p>
               {onCancel && (
                 <button
                   onClick={onCancel}
-                  className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-900"
+                  className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-slate-900 sm:text-sm"
                 >
                   Stattdessen Foto hochladen
                 </button>
@@ -441,9 +502,9 @@ export default function CameraCapture({
           )}
         </div>
 
-        {/* Camera Controls Bar */}
+        {/* Compact Camera Controls Bar */}
         {cameraState === "ready" && (
-          <div className="flex items-center justify-between bg-slate-900/95 px-4 py-3 text-white">
+          <div className="flex items-center justify-between bg-slate-900 px-4 py-2.5 text-white">
             <button
               type="button"
               onClick={() =>
@@ -461,15 +522,15 @@ export default function CameraCapture({
             <button
               type="button"
               onClick={captureFrame}
-              className={`flex h-14 w-14 items-center justify-center rounded-full border-4 transition active:scale-95 ${
+              className={`flex h-13 w-13 items-center justify-center rounded-full border-4 transition active:scale-95 ${
                 analysis?.overallPass
                   ? "border-emerald-300 bg-emerald-500 hover:bg-emerald-400"
-                  : "border-white/70 bg-white text-slate-900 hover:bg-slate-100"
+                  : "border-white/75 bg-white text-slate-900 hover:bg-slate-100"
               }`}
               title="Foto aufnehmen"
             >
               <Camera
-                className={`h-6 w-6 ${
+                className={`h-5 w-5 ${
                   analysis?.overallPass ? "text-white" : "text-slate-900"
                 }`}
               />
@@ -497,24 +558,29 @@ export default function CameraCapture({
 
       {/* Live Biometric Checklist Pills */}
       {analysis?.faceDetected && (
-        <div className="mx-auto grid w-full max-w-md grid-cols-2 gap-2 sm:grid-cols-3">
-          {analysis.checks.map((c) => (
-            <div
-              key={c.id}
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
-                c.passed
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  : "border-amber-200 bg-amber-50 text-amber-900"
-              }`}
-            >
-              {c.passed ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              ) : (
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-              )}
-              <span className="truncate font-medium">{c.label}</span>
-            </div>
-          ))}
+        <div className="mx-auto grid w-full max-w-lg grid-cols-2 gap-1.5 sm:grid-cols-4">
+          {analysis.checks
+            .filter(
+              (c) => c.id !== "face-detected" && c.id !== "single-person"
+            )
+            .slice(0, 4)
+            .map((c) => (
+              <div
+                key={c.id}
+                className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] ${
+                  c.passed
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                {c.passed ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                )}
+                <span className="truncate font-medium">{c.label}</span>
+              </div>
+            ))}
         </div>
       )}
     </div>

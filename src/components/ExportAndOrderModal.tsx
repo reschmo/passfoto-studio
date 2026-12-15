@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Heart,
   Image as ImageIcon,
+  Info,
   Lock,
   Printer,
   Send,
@@ -22,34 +23,33 @@ import {
 
 interface ExportAndOrderModalProps {
   open: boolean;
+  mode: "digital" | "print";
   onClose: () => void;
   spec: BiometricSpec;
   singleCanvas: HTMLCanvasElement | null;
   printSheetCanvas: HTMLCanvasElement | null;
   bgMode: BackgroundMode;
-  initialTab?: "digital" | "print";
 }
 
 const PRINT_PRICE_EUR = 3.9;
 
 export default function ExportAndOrderModal({
   open,
+  mode,
   onClose,
   spec,
   singleCanvas,
   printSheetCanvas,
   bgMode,
-  initialTab = "digital",
 }: ExportAndOrderModalProps) {
-  const [activeTab, setActiveTab] = useState<"digital" | "print">(initialTab);
   const [singlePreviewUrl, setSinglePreviewUrl] = useState<string>("");
   const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string>("");
 
-  // Phase 1 = voluntary 1€ PayPal donation; Phase 2 = mandatory 1€ unlock via env flag
   const requirePayment =
     process.env.NEXT_PUBLIC_REQUIRE_PAYMENT === "true";
   const paypalMeBase =
-    process.env.NEXT_PUBLIC_PAYPAL_ME_URL || "https://www.paypal.com/paypalme/deinname";
+    process.env.NEXT_PUBLIC_PAYPAL_ME_URL ||
+    "https://www.paypal.com/paypalme/deinname";
 
   const [donatedOrPaid, setDonatedOrPaid] = useState<boolean>(false);
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -69,6 +69,7 @@ export default function ExportAndOrderModal({
   const [orderError, setOrderError] = useState("");
   const [orderResult, setOrderResult] = useState<{
     orderId: string;
+    fulfillmentMode: "live_email" | "live_prodigi" | "demo_only";
     totalEur: number;
     estimatedDelivery: string;
   } | null>(null);
@@ -78,10 +79,11 @@ export default function ExportAndOrderModal({
   }, [spec.country]);
 
   useEffect(() => {
-    if (open) {
-      setActiveTab(initialTab);
+    if (!open) {
+      setOrderResult(null);
+      setOrderError("");
     }
-  }, [open, initialTab]);
+  }, [open, mode]);
 
   useEffect(() => {
     if (!open || !singleCanvas || !printSheetCanvas) return;
@@ -164,6 +166,7 @@ export default function ExportAndOrderModal({
       }
       setOrderResult({
         orderId: data.orderId,
+        fulfillmentMode: data.fulfillmentMode,
         totalEur: data.pricing.totalEur,
         estimatedDelivery: data.estimatedDelivery,
       });
@@ -175,18 +178,29 @@ export default function ExportAndOrderModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-3 backdrop-blur-sm">
-      <div className="relative max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/65 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="relative max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
         {/* Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white/95 px-5 py-4 backdrop-blur">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">
-              Dein Passfoto ist fertig!
-            </h2>
-            <p className="text-xs text-slate-500">
-              {spec.countryFlag} {spec.documentName} ({spec.widthMm} ×{" "}
-              {spec.heightMm} mm)
-            </p>
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white/95 px-4 py-3.5 backdrop-blur sm:px-5 sm:py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
+              {mode === "digital" ? (
+                <Download className="h-5 w-5" />
+              ) : (
+                <Printer className="h-5 w-5" />
+              )}
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                {mode === "digital"
+                  ? "Digital herunterladen"
+                  : "Gedruckt per Post bestellen"}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {spec.countryFlag} {spec.documentName} ({spec.widthMm} ×{" "}
+                {spec.heightMm} mm)
+              </p>
+            </div>
           </div>
           <button
             onClick={onClose}
@@ -197,41 +211,11 @@ export default function ExportAndOrderModal({
           </button>
         </div>
 
-        {/* Tabs */}
-        <div className="border-b border-slate-100 px-5 pt-3">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab("digital")}
-              className={`flex items-center justify-center gap-2 rounded-t-xl border-b-2 py-3 text-sm font-bold transition ${
-                activeTab === "digital"
-                  ? "border-blue-600 text-blue-600"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Download className="h-4 w-4" />
-              Digital herunterladen
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("print")}
-              className={`flex items-center justify-center gap-2 rounded-t-xl border-b-2 py-3 text-sm font-bold transition ${
-                activeTab === "print"
-                  ? "border-blue-600 text-blue-600"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Printer className="h-4 w-4" />
-              Gedruckt per Post bestellen
-            </button>
-          </div>
-        </div>
-
-        {/* Tab 1: Digital Download + PayPal 1€ */}
-        {activeTab === "digital" && (
-          <div className="space-y-5 p-5">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-4">
+        {/* MODE 1: DIGITAL DOWNLOAD ONLY */}
+        {mode === "digital" && (
+          <div className="space-y-4 p-4 sm:space-y-5 sm:p-5">
+            <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <span className="mb-2 text-xs font-semibold text-slate-600">
                   Einzelbild (600 DPI)
                 </span>
@@ -239,36 +223,36 @@ export default function ExportAndOrderModal({
                   <img
                     src={singlePreviewUrl}
                     alt="Passfoto Einzelbild"
-                    className={`max-h-44 rounded-lg border border-slate-300 shadow-sm ${
+                    className={`max-h-40 rounded-lg border border-slate-300 shadow-sm sm:max-h-44 ${
                       bgMode === "transparent" ? "bg-checkerboard" : ""
                     }`}
                   />
                 )}
                 <p className="mt-2 text-center text-[11px] text-slate-500">
-                  Ideal für Online-Uploads (Krankenkasse, Bewerbung, Visum)
+                  Für Online-Uploads (Krankenkasse, Bewerbung, Visum)
                 </p>
               </div>
 
-              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <span className="mb-2 text-xs font-semibold text-slate-600">
-                  Druckbogen 10 × 15 cm (300 DPI)
+                  Druckbogen 10 × 15 cm (6 Fotos)
                 </span>
                 {sheetPreviewUrl && (
                   <img
                     src={sheetPreviewUrl}
                     alt="10x15 Druckbogen"
-                    className="max-h-44 rounded-lg border border-slate-300 shadow-sm"
+                    className="max-h-40 rounded-lg border border-slate-300 shadow-sm sm:max-h-44"
                   />
                 )}
                 <p className="mt-2 text-center text-[11px] text-slate-500">
-                  Für Zuhause oder Sofortdrucker bei dm / Rossmann (~0,30 €)
+                  Für Zuhause oder Sofortdrucker bei dm / Rossmann
                 </p>
               </div>
             </div>
 
             {/* PayPal 1€ Donation / Phase 2 Paywall Box */}
             <div className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 to-indigo-50 p-4">
-              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                     {requirePayment ? (
@@ -282,8 +266,8 @@ export default function ExportAndOrderModal({
                   </div>
                   <p className="text-xs text-slate-600">
                     {requirePayment
-                      ? "Bitte schließe die Zahlung von 1,00 € ab, um den Download ohne Wasserzeichen freizuschalten."
-                      : "Du kannst die Webanwendung aktuell kostenlos nutzen. Wenn dir das Foto gefällt, unterstütze uns gern mit 1 € per PayPal!"}
+                      ? "Schließe die 1,00 € Zahlung ab, um beide Dateien herunterzuladen."
+                      : "Du kannst die Webanwendung kostenlos nutzen. Wenn dir das Ergebnis gefällt, unterstütze uns gern mit 1 €!"}
                   </p>
                 </div>
 
@@ -300,13 +284,13 @@ export default function ExportAndOrderModal({
               {donatedOrPaid && (
                 <div className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-100/80 px-3 py-2 text-xs font-semibold text-emerald-900">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  Vielen Dank für deine Unterstützung! Downloads sind bereit.
+                  Vielen Dank! Deine Downloads sind bereit.
                 </div>
               )}
             </div>
 
             {/* Download Buttons */}
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-2.5 sm:grid-cols-2 sm:gap-3">
               <button
                 type="button"
                 disabled={
@@ -340,14 +324,16 @@ export default function ExportAndOrderModal({
           </div>
         )}
 
-        {/* Tab 2: Physical Print & Shipping */}
-        {activeTab === "print" && (
-          <div className="p-5">
+        {/* MODE 2: PHYSICAL PRINT & SHIPPING ONLY */}
+        {mode === "print" && (
+          <div className="p-4 sm:p-5">
             {orderResult ? (
-              <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
-                <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
+              <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-center">
+                <CheckCircle2 className="mx-auto h-11 w-11 text-emerald-600" />
                 <h3 className="text-lg font-bold text-emerald-950">
-                  Druckauftrag registriert!
+                  {orderResult.fulfillmentMode === "demo_only"
+                    ? "Test-Bestellung erfasst"
+                    : "Druckauftrag erfolgreich eingegangen!"}
                 </h3>
                 <p className="text-sm text-emerald-900">
                   Bestellnummer:{" "}
@@ -358,26 +344,56 @@ export default function ExportAndOrderModal({
                 <p className="text-xs text-emerald-800">
                   Gesamtbetrag inkl. Druck & Versand:{" "}
                   <strong>{orderResult.totalEur.toFixed(2)} €</strong> •
-                  Voraussichtliche Lieferzeit: {orderResult.estimatedDelivery}
+                  Lieferzeit: {orderResult.estimatedDelivery}
                 </p>
-                <div className="pt-2">
+
+                {orderResult.fulfillmentMode === "demo_only" && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-left text-xs text-amber-900">
+                    <strong>Hinweis für den Betreiber:</strong> Aktuell ist
+                    noch kein <code>RESEND_API_KEY</code> (E-Mail-Weiterleitung
+                    des Druckbogens an dich) und kein{" "}
+                    <code>PRODIGI_API_KEY</code> hinterlegt. Sobald du eines
+                    davon in <code>.env.local</code> / Vercel einträgst, werden
+                    Bestellungen inkl. 10×15-Druckbogen automatisch zugestellt.
+                  </div>
+                )}
+
+                <div className="pt-1">
                   <button
                     type="button"
                     onClick={() => handleOpenPayPal(orderResult.totalEur)}
                     className="inline-flex items-center gap-2 rounded-xl bg-[#0070ba] px-5 py-3 text-sm font-bold text-white hover:bg-[#005ea6]"
                   >
-                    Jetzt {orderResult.totalEur.toFixed(2)} € per PayPal
-                    bezahlen
+                    {orderResult.totalEur.toFixed(2)} € per PayPal bezahlen
                     <ExternalLink className="h-4 w-4" />
                   </button>
                 </div>
               </div>
             ) : (
               <form onSubmit={handlePrintOrderSubmit} className="space-y-4">
-                <div className="grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+                <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  {sheetPreviewUrl && (
+                    <img
+                      src={sheetPreviewUrl}
+                      alt="Vorschau Druckbogen"
+                      className="h-16 w-24 shrink-0 rounded-md border border-slate-300 object-cover"
+                    />
+                  )}
+                  <div className="text-xs text-slate-600">
+                    <div className="font-bold text-slate-900">
+                      10 × 15 cm Fotobogen (bis zu 6 Passfotos)
+                    </div>
+                    <p className="mt-0.5">
+                      Gedruckt auf glänzendem Premium-Fotopapier (300 DPI) inkl.
+                      Schnittmarken.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700">
-                      Anzahl Fotobögen (à 4–6 Passfotos)
+                      Anzahl Fotobögen
                     </label>
                     <select
                       value={quantitySheets}
@@ -507,7 +523,7 @@ export default function ExportAndOrderModal({
                 </div>
 
                 {/* Price Breakdown */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm">
                   <div className="flex justify-between text-slate-600">
                     <span>
                       Fotodruck ({quantitySheets}× 10×15 cm Premium-Fotopapier)
@@ -527,6 +543,14 @@ export default function ExportAndOrderModal({
                     <span>Gesamtpreis</span>
                     <span>{printTotal.toFixed(2)} €</span>
                   </div>
+                </div>
+
+                <div className="flex items-start gap-2 rounded-xl bg-blue-50/70 px-3 py-2 text-[11px] text-blue-900">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
+                  <span>
+                    Nach dem Absenden erhältst du deine Bestellnummer und den
+                    direkten PayPal-Zahlungslink.
+                  </span>
                 </div>
 
                 {orderError && (

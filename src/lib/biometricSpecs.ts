@@ -62,8 +62,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.80, // ~36 mm
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
-    targetEyeLineRatio: 0.43,
-    targetFaceHeightRatio: 0.75,
+    targetEyeLineRatio: 0.40,
+    targetFaceHeightRatio: 0.71,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau (Empfohlen)", hex: "#F0F2F5" },
@@ -98,8 +98,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.80,
     eyeLineMinRatio: 0.35,
     eyeLineMaxRatio: 0.52,
-    targetEyeLineRatio: 0.43,
-    targetFaceHeightRatio: 0.72,
+    targetEyeLineRatio: 0.40,
+    targetFaceHeightRatio: 0.69,
     strictNeutralExpression: false,
     recommendedBgColors: [
       { label: "Reinweiß", hex: "#FFFFFF" },
@@ -186,8 +186,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.80,
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
-    targetEyeLineRatio: 0.43,
-    targetFaceHeightRatio: 0.75,
+    targetEyeLineRatio: 0.40,
+    targetFaceHeightRatio: 0.71,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau (Standard)", hex: "#F0F2F5" },
@@ -223,8 +223,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.80,
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
-    targetEyeLineRatio: 0.43,
-    targetFaceHeightRatio: 0.75,
+    targetEyeLineRatio: 0.40,
+    targetFaceHeightRatio: 0.71,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau (Optimal)", hex: "#F2F3F5" },
@@ -258,8 +258,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.80,
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.50,
-    targetEyeLineRatio: 0.43,
-    targetFaceHeightRatio: 0.74,
+    targetEyeLineRatio: 0.40,
+    targetFaceHeightRatio: 0.71,
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Hellgrau", hex: "#F2F3F5" },
@@ -288,8 +288,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.76, // 34 mm / 45 mm
     eyeLineMinRatio: 0.38,
     eyeLineMaxRatio: 0.52,
-    targetEyeLineRatio: 0.44,
-    targetFaceHeightRatio: 0.70, // ~31.5 mm
+    targetEyeLineRatio: 0.41,
+    targetFaceHeightRatio: 0.66, // ~29.7 mm
     strictNeutralExpression: true,
     recommendedBgColors: [
       { label: "Neutrales Hellgrau", hex: "#EFEFEF" },
@@ -323,8 +323,8 @@ export const BIOMETRIC_SPECS: BiometricSpec[] = [
     faceHeightMaxRatio: 0.76,
     eyeLineMinRatio: 0.36,
     eyeLineMaxRatio: 0.52,
-    targetEyeLineRatio: 0.43,
-    targetFaceHeightRatio: 0.69,
+    targetEyeLineRatio: 0.40,
+    targetFaceHeightRatio: 0.66,
     strictNeutralExpression: false,
     recommendedBgColors: [
       { label: "Reinweiß", hex: "#FFFFFF" },

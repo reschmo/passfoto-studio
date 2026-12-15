@@ -7,10 +7,8 @@ export interface BgRemovalProgress {
   message: string;
 }
 
-const MEDIAPIPE_WASM_URL =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm";
-const SELFIE_SEGMENTER_MODEL =
-  "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite";
+const MEDIAPIPE_WASM_URL = "/mediapipe/wasm";
+const SELFIE_SEGMENTER_MODEL = "/mediapipe/selfie_segmenter.tflite";
 
 let modnetPromise: Promise<{
   model: any;

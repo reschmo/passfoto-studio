@@ -15,7 +15,6 @@ import {
   Printer,
   RotateCcw,
   ShieldCheck,
-  Sliders,
   Sparkles,
   XCircle,
   ZoomIn,
@@ -44,7 +43,7 @@ interface PhotoEditorProps {
     singleCanvas: HTMLCanvasElement,
     printSheetCanvas: HTMLCanvasElement,
     bgMode: BackgroundMode,
-    initialTab: "digital" | "print"
+    mode: "digital" | "print"
   ) => void;
 }
 
@@ -68,10 +67,15 @@ export default function PhotoEditor({
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef<number>(1);
+  const autoStartedRef = useRef<boolean>(false);
+
+  // Default to official biometric standard background (White for US Visa, Light Gray for DACH)
+  const defaultBgMode: BackgroundMode =
+    spec.id === "de-visum-usa" ? "white" : "lightgray";
 
   const [adjustments, setAdjustments] = useState<EditorAdjustments>(() => ({
     ...DEFAULT_ADJUSTMENTS,
-    bgMode: "original",
+    bgMode: defaultBgMode,
   }));
   const [alphaMaskCanvas, setAlphaMaskCanvas] =
     useState<HTMLCanvasElement | null>(null);
@@ -84,10 +88,8 @@ export default function PhotoEditor({
   const [bgError, setBgError] = useState<string>("");
   const [showOverlay, setShowOverlay] = useState(true);
   const [showBefore, setShowBefore] = useState(false);
-  const [showFineTune, setShowFineTune] = useState(false);
   const [customPanelOpen, setCustomPanelOpen] = useState(true);
 
-  // Trigger AI background removal when needed
   const runBackgroundRemoval = useCallback(
     async (engine: "modnet" | "mediapipe") => {
       setBgLoading(true);
@@ -111,6 +113,24 @@ export default function PhotoEditor({
     },
     [sourceImage]
   );
+
+  // Automatically remove background and apply Hellgrau standard on open
+  useEffect(() => {
+    autoStartedRef.current = false;
+    setAlphaMaskCanvas(null);
+  }, [sourceImage]);
+
+  useEffect(() => {
+    if (
+      !autoStartedRef.current &&
+      adjustments.bgMode !== "original" &&
+      !alphaMaskCanvas &&
+      !bgLoading
+    ) {
+      autoStartedRef.current = true;
+      runBackgroundRemoval(aiEngine);
+    }
+  }, [adjustments.bgMode, alphaMaskCanvas, bgLoading, aiEngine, runBackgroundRemoval]);
 
   const handleSelectBgMode = async (mode: BackgroundMode) => {
     if (mode === "custom") {
@@ -194,12 +214,12 @@ export default function PhotoEditor({
     }
   };
 
-  // Re-render live preview canvas whenever adjustments, mask, or spec change
+  // Re-render live preview canvas
   useEffect(() => {
     const target = previewCanvasRef.current;
     if (!target) return;
 
-    const previewW = 420;
+    const previewW = 460;
     const previewH = Math.round((spec.heightMm / spec.widthMm) * previewW);
 
     const rendered = renderPassportPhotoCanvas({
@@ -217,11 +237,13 @@ export default function PhotoEditor({
     target.width = previewW;
     target.height = previewH;
     const ctx = target.getContext("2d")!;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.clearRect(0, 0, previewW, previewH);
     ctx.drawImage(rendered, 0, 0);
   }, [sourceImage, alphaMaskCanvas, spec, analysis, adjustments, showBefore]);
 
-  const handleProceed = (initialTab: "digital" | "print") => {
+  const handleProceed = (mode: "digital" | "print") => {
     const singleCanvas = renderPassportPhotoCanvas({
       sourceImage,
       alphaMaskCanvas,
@@ -230,7 +252,7 @@ export default function PhotoEditor({
       adjustments,
     });
     const printSheetCanvas = renderPrintSheetCanvas(singleCanvas, spec);
-    onExportReady(singleCanvas, printSheetCanvas, adjustments.bgMode, initialTab);
+    onExportReady(singleCanvas, printSheetCanvas, adjustments.bgMode, mode);
   };
 
   const isFramingAligned =
@@ -288,7 +310,9 @@ export default function PhotoEditor({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             className={`relative mx-auto w-full cursor-grab touch-none select-none overflow-hidden rounded-xl border border-slate-300 shadow-inner active:cursor-grabbing ${
-              adjustments.bgMode === "transparent" ? "bg-checkerboard" : ""
+              adjustments.bgMode === "transparent" && !showBefore
+                ? "bg-checkerboard"
+                : ""
             }`}
             style={{ aspectRatio: aspectRatioCss }}
           >
@@ -304,7 +328,6 @@ export default function PhotoEditor({
                 preserveAspectRatio="none"
                 className="pointer-events-none absolute inset-0 h-full w-full"
               >
-                {/* Eye line band */}
                 <rect
                   x="0"
                   y={spec.eyeLineMinRatio * 128}
@@ -325,7 +348,6 @@ export default function PhotoEditor({
                   strokeWidth="0.7"
                   strokeDasharray="2 2"
                 />
-                {/* Center vertical axis */}
                 <line
                   x1="50"
                   y1="4"
@@ -335,7 +357,6 @@ export default function PhotoEditor({
                   strokeWidth="0.55"
                   strokeDasharray="2 2"
                 />
-                {/* Face oval guide */}
                 <ellipse
                   cx="50"
                   cy={
@@ -372,9 +393,9 @@ export default function PhotoEditor({
             )}
           </div>
 
-          {/* Quick Zoom & Touch/Mouse Hint */}
+          {/* Direct Touch/Mouse Hint & Zoom Controls */}
           <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span>Ziehen = Verschieben • Mausrad/Pinch = Zoom</span>
+            <span>Ziehen = Verschieben • Rad/Pinch = Zoom</span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -430,13 +451,13 @@ export default function PhotoEditor({
               className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Reset
+              Ausschnitt zurücksetzen
             </button>
           </div>
         </div>
       </div>
 
-      {/* Right: Background Options, Fine-Tuning & Biometric Report */}
+      {/* Right: Background Options, Biometric Report & Split CTAs */}
       <div className="flex flex-col gap-5 lg:col-span-7">
         {/* 1. Background Controls */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -447,7 +468,7 @@ export default function PhotoEditor({
                 Hintergrund wählen & anpassen
               </h3>
               <p className="text-xs text-slate-500">
-                Lasse dein Original oder stelle es lokal per Browser-KI frei.
+                Standardmäßig biometrisches Hellgrau – oder frei wählbar.
               </p>
             </div>
 
@@ -462,21 +483,6 @@ export default function PhotoEditor({
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            <button
-              type="button"
-              onClick={() => handleSelectBgMode("original")}
-              className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition ${
-                adjustments.bgMode === "original"
-                  ? "border-blue-600 bg-blue-50 text-blue-800 ring-1 ring-blue-600"
-                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              Original behalten
-              <span className="mt-0.5 block font-normal text-slate-500">
-                Unverändert
-              </span>
-            </button>
-
             <button
               type="button"
               onClick={() => handleSelectBgMode("lightgray")}
@@ -510,6 +516,21 @@ export default function PhotoEditor({
               </span>
               <span className="mt-0.5 block font-normal text-slate-500">
                 Klassisch / US-Visum
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectBgMode("original")}
+              className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition ${
+                adjustments.bgMode === "original"
+                  ? "border-blue-600 bg-blue-50 text-blue-800 ring-1 ring-blue-600"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Original behalten
+              <span className="mt-0.5 block font-normal text-slate-500">
+                Unverändert
               </span>
             </button>
 
@@ -604,9 +625,7 @@ export default function PhotoEditor({
 
           {adjustments.bgMode !== "original" && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-              <span className="text-slate-500">
-                KI-Modell für Freistellung:
-              </span>
+              <span className="text-slate-500">KI-Qualität:</span>
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -650,157 +669,10 @@ export default function PhotoEditor({
           )}
         </div>
 
-        {/* 2. Fine-Tuning Accordion */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <button
-            type="button"
-            onClick={() => setShowFineTune((v) => !v)}
-            className="flex w-full items-center justify-between text-left"
-          >
-            <span className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Sliders className="h-4 w-4 text-slate-600" />
-              Feinjustierung (Zoom, Position, Drehung, Helligkeit)
-            </span>
-            <span className="text-xs font-semibold text-blue-600">
-              {showFineTune ? "Einklappen" : "Anpassen"}
-            </span>
-          </button>
-
-          {showFineTune && (
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="text-xs text-slate-600">
-                <div className="mb-1 flex justify-between font-medium">
-                  <span>Zoom</span>
-                  <span>{Math.round(adjustments.zoom * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.75}
-                  max={1.45}
-                  step={0.01}
-                  value={adjustments.zoom}
-                  onChange={(e) =>
-                    setAdjustments((p) => ({
-                      ...p,
-                      zoom: parseFloat(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-blue-600"
-                />
-              </label>
-
-              <label className="text-xs text-slate-600">
-                <div className="mb-1 flex justify-between font-medium">
-                  <span>Drehung</span>
-                  <span>{adjustments.rotationDeg.toFixed(1)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-8}
-                  max={8}
-                  step={0.5}
-                  value={adjustments.rotationDeg}
-                  onChange={(e) =>
-                    setAdjustments((p) => ({
-                      ...p,
-                      rotationDeg: parseFloat(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-blue-600"
-                />
-              </label>
-
-              <label className="text-xs text-slate-600">
-                <div className="mb-1 flex justify-between font-medium">
-                  <span>Links / Rechts</span>
-                  <span>{Math.round(adjustments.offsetX * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={-0.25}
-                  max={0.25}
-                  step={0.01}
-                  value={adjustments.offsetX}
-                  onChange={(e) =>
-                    setAdjustments((p) => ({
-                      ...p,
-                      offsetX: parseFloat(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-blue-600"
-                />
-              </label>
-
-              <label className="text-xs text-slate-600">
-                <div className="mb-1 flex justify-between font-medium">
-                  <span>Hoch / Runter</span>
-                  <span>{Math.round(adjustments.offsetY * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={-0.25}
-                  max={0.25}
-                  step={0.01}
-                  value={adjustments.offsetY}
-                  onChange={(e) =>
-                    setAdjustments((p) => ({
-                      ...p,
-                      offsetY: parseFloat(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-blue-600"
-                />
-              </label>
-
-              <label className="text-xs text-slate-600">
-                <div className="mb-1 flex justify-between font-medium">
-                  <span>Helligkeit</span>
-                  <span>{adjustments.brightness}</span>
-                </div>
-                <input
-                  type="range"
-                  min={-25}
-                  max={25}
-                  step={1}
-                  value={adjustments.brightness}
-                  onChange={(e) =>
-                    setAdjustments((p) => ({
-                      ...p,
-                      brightness: parseInt(e.target.value, 10),
-                    }))
-                  }
-                  className="w-full accent-blue-600"
-                />
-              </label>
-
-              <label className="text-xs text-slate-600">
-                <div className="mb-1 flex justify-between font-medium">
-                  <span>Kantenweichheit</span>
-                  <span>{adjustments.edgeSoftness} px</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={3}
-                  step={0.5}
-                  value={adjustments.edgeSoftness}
-                  onChange={(e) =>
-                    setAdjustments((p) => ({
-                      ...p,
-                      edgeSoftness: parseFloat(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-blue-600"
-                />
-              </label>
-            </div>
-          )}
-        </div>
-
-        {/* 3. Biometric Compliance Summary */}
+        {/* 2. Biometric Compliance Summary */}
         {analysis && (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <ShieldCheck className="h-5 w-5 text-blue-600" />
                 Biometrie-Prüfung ({spec.countryName})
@@ -809,7 +681,7 @@ export default function PhotoEditor({
                 className={`rounded-full px-3 py-1 text-xs font-bold ${
                   analysis.overallPass
                     ? "bg-emerald-100 text-emerald-700"
-                    : "bg-amber-100 text-amber-800"
+                    : "bg-red-100 text-red-800"
                 }`}
               >
                 {analysis.overallPass
@@ -818,12 +690,12 @@ export default function PhotoEditor({
               </span>
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid gap-2 sm:grid-cols-2">
               {analysis.checks.map((c) => (
                 <div
                   key={c.id}
                   title={c.hint}
-                  className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs ${
                     c.passed
                       ? "border-slate-200/80 bg-white text-slate-800"
                       : c.status === "error"
@@ -862,7 +734,7 @@ export default function PhotoEditor({
           </div>
         )}
 
-        {/* Split Primary CTAs: Digital Download vs. Physical Print */}
+        {/* 3. Split Primary CTAs */}
         <div className="grid gap-3 sm:grid-cols-2">
           <button
             type="button"
