@@ -5,15 +5,20 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Eraser,
   Eye,
   EyeOff,
   Loader2,
+  Printer,
   RotateCcw,
   Sliders,
   Sparkles,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { BiometricSpec } from "@/lib/biometricSpecs";
 import type { BiometricAnalysisResult } from "@/lib/biometricAnalyzer";
@@ -37,7 +42,8 @@ interface PhotoEditorProps {
   onExportReady: (
     singleCanvas: HTMLCanvasElement,
     printSheetCanvas: HTMLCanvasElement,
-    bgMode: BackgroundMode
+    bgMode: BackgroundMode,
+    initialTab: "digital" | "print"
   ) => void;
 }
 
@@ -57,6 +63,10 @@ export default function PhotoEditor({
   onExportReady,
 }: PhotoEditorProps) {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewBoxRef = useRef<HTMLDivElement | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef<number>(1);
 
   const [adjustments, setAdjustments] = useState<EditorAdjustments>(() => ({
     ...DEFAULT_ADJUSTMENTS,
@@ -73,6 +83,7 @@ export default function PhotoEditor({
   const [bgError, setBgError] = useState<string>("");
   const [showOverlay, setShowOverlay] = useState(true);
   const [showFineTune, setShowFineTune] = useState(false);
+  const [customPanelOpen, setCustomPanelOpen] = useState(true);
 
   // Trigger AI background removal when needed
   const runBackgroundRemoval = useCallback(
@@ -100,9 +111,84 @@ export default function PhotoEditor({
   );
 
   const handleSelectBgMode = async (mode: BackgroundMode) => {
+    if (mode === "custom") {
+      if (adjustments.bgMode === "custom") {
+        setCustomPanelOpen((open) => !open);
+        return;
+      }
+      setCustomPanelOpen(true);
+    }
     setAdjustments((prev) => ({ ...prev, bgMode: mode }));
     if (mode !== "original" && !alphaMaskCanvas && !bgLoading) {
       await runBackgroundRemoval(aiEngine);
+    }
+  };
+
+  // Non-passive wheel listener on preview box for smooth mouse-wheel zooming
+  useEffect(() => {
+    const el = previewBoxRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY > 0 ? -0.05 : 0.05;
+      setAdjustments((prev) => ({
+        ...prev,
+        zoom: Math.min(1.75, Math.max(0.65, Number((prev.zoom + delta).toFixed(2)))),
+      }));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      pinchStartDistRef.current = Math.hypot(
+        pts[0].x - pts[1].x,
+        pts[0].y - pts[1].y
+      );
+      pinchStartZoomRef.current = adjustments.zoom;
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const prevPt = pointersRef.current.get(e.pointerId);
+    if (!prevPt) return;
+
+    const dx = e.clientX - prevPt.x;
+    const dy = e.clientY - prevPt.y;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2 && pinchStartDistRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const scale = dist / pinchStartDistRef.current;
+      const nextZoom = Math.min(
+        1.75,
+        Math.max(0.65, Number((pinchStartZoomRef.current * scale).toFixed(2)))
+      );
+      setAdjustments((p) => ({ ...p, zoom: nextZoom }));
+      return;
+    }
+
+    if (pointersRef.current.size === 1 && previewBoxRef.current) {
+      const rect = previewBoxRef.current.getBoundingClientRect();
+      const normDx = dx / Math.max(1, rect.width) / adjustments.zoom;
+      const normDy = dy / Math.max(1, rect.height) / adjustments.zoom;
+      setAdjustments((p) => ({
+        ...p,
+        offsetX: Math.min(0.4, Math.max(-0.4, p.offsetX + normDx)),
+        offsetY: Math.min(0.4, Math.max(-0.4, p.offsetY + normDy)),
+      }));
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchStartDistRef.current = null;
     }
   };
 
@@ -131,7 +217,7 @@ export default function PhotoEditor({
     ctx.drawImage(rendered, 0, 0);
   }, [sourceImage, alphaMaskCanvas, spec, analysis, adjustments]);
 
-  const handleProceed = () => {
+  const handleProceed = (initialTab: "digital" | "print") => {
     const singleCanvas = renderPassportPhotoCanvas({
       sourceImage,
       alphaMaskCanvas,
@@ -140,8 +226,15 @@ export default function PhotoEditor({
       adjustments,
     });
     const printSheetCanvas = renderPrintSheetCanvas(singleCanvas, spec);
-    onExportReady(singleCanvas, printSheetCanvas, adjustments.bgMode);
+    onExportReady(singleCanvas, printSheetCanvas, adjustments.bgMode, initialTab);
   };
+
+  const isFramingAligned =
+    Math.abs(adjustments.offsetX) <= 0.08 &&
+    Math.abs(adjustments.offsetY) <= 0.08 &&
+    adjustments.zoom >= 0.85 &&
+    adjustments.zoom <= 1.25;
+  const overlayColor = isFramingAligned ? "#16a34a" : "#d97706";
 
   const aspectRatioCss = `${spec.widthMm} / ${spec.heightMm}`;
 
@@ -172,14 +265,19 @@ export default function PhotoEditor({
           </div>
 
           <div
-            className={`relative mx-auto w-full overflow-hidden rounded-xl border border-slate-300 shadow-inner ${
+            ref={previewBoxRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className={`relative mx-auto w-full cursor-grab touch-none select-none overflow-hidden rounded-xl border border-slate-300 shadow-inner active:cursor-grabbing ${
               adjustments.bgMode === "transparent" ? "bg-checkerboard" : ""
             }`}
             style={{ aspectRatio: aspectRatioCss }}
           >
             <canvas
               ref={previewCanvasRef}
-              className="h-full w-full object-contain"
+              className="pointer-events-none h-full w-full object-contain"
             />
 
             {/* Biometric verification overlay */}
@@ -195,15 +293,19 @@ export default function PhotoEditor({
                   y={spec.eyeLineMinRatio * 128}
                   width="100"
                   height={(spec.eyeLineMaxRatio - spec.eyeLineMinRatio) * 128}
-                  fill="rgba(34, 197, 94, 0.12)"
+                  fill={
+                    isFramingAligned
+                      ? "rgba(34, 197, 94, 0.14)"
+                      : "rgba(245, 158, 11, 0.14)"
+                  }
                 />
                 <line
                   x1="0"
                   y1={spec.targetEyeLineRatio * 128}
                   x2="100"
                   y2={spec.targetEyeLineRatio * 128}
-                  stroke="#16a34a"
-                  strokeWidth="0.6"
+                  stroke={overlayColor}
+                  strokeWidth="0.7"
                   strokeDasharray="2 2"
                 />
                 {/* Center vertical axis */}
@@ -212,8 +314,8 @@ export default function PhotoEditor({
                   y1="4"
                   x2="50"
                   y2="124"
-                  stroke="#16a34a"
-                  strokeWidth="0.5"
+                  stroke={overlayColor}
+                  strokeWidth="0.55"
                   strokeDasharray="2 2"
                 />
                 {/* Face oval guide */}
@@ -227,9 +329,9 @@ export default function PhotoEditor({
                   rx="27"
                   ry={(spec.targetFaceHeightRatio * 128) / 2}
                   fill="none"
-                  stroke="#16a34a"
-                  strokeWidth="0.8"
-                  strokeDasharray="3 2"
+                  stroke={overlayColor}
+                  strokeWidth="0.95"
+                  strokeDasharray={isFramingAligned ? "none" : "3 2"}
                 />
               </svg>
             )}
@@ -253,7 +355,43 @@ export default function PhotoEditor({
             )}
           </div>
 
-          <div className="mt-3 flex items-center justify-between gap-2">
+          {/* Quick Zoom & Touch/Mouse Hint */}
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>Ziehen = Verschieben • Mausrad/Pinch = Zoom</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setAdjustments((p) => ({
+                    ...p,
+                    zoom: Math.max(0.65, Number((p.zoom - 0.08).toFixed(2))),
+                  }))
+                }
+                className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                title="Rauszoomen"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[38px] text-center font-semibold text-slate-700">
+                {Math.round(adjustments.zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setAdjustments((p) => ({
+                    ...p,
+                    zoom: Math.min(1.75, Number((p.zoom + 0.08).toFixed(2))),
+                  }))
+                }
+                className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                title="Reinzoomen"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={onRetake}
@@ -379,26 +517,33 @@ export default function PhotoEditor({
             <button
               type="button"
               onClick={() => handleSelectBgMode("custom")}
-              className={`col-span-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition sm:col-span-2 ${
+              className={`col-span-2 flex items-center justify-between rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition sm:col-span-2 ${
                 adjustments.bgMode === "custom"
                   ? "border-blue-600 bg-blue-50 text-blue-800 ring-1 ring-blue-600"
                   : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <span className="flex items-center gap-1.5">
-                <span
-                  className="h-3 w-3 rounded-full border border-slate-300"
-                  style={{ backgroundColor: adjustments.customBgColor }}
-                />
-                Eigene Hintergrundfarbe wählen
-              </span>
-              <span className="mt-0.5 block font-normal text-slate-500">
-                Für Bewerbungen, Ausweise & individuelle Wünsche
-              </span>
+              <div>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className="h-3 w-3 rounded-full border border-slate-300"
+                    style={{ backgroundColor: adjustments.customBgColor }}
+                  />
+                  Eigene Hintergrundfarbe wählen
+                </span>
+                <span className="mt-0.5 block font-normal text-slate-500">
+                  Für Bewerbungen, Ausweise & individuelle Wünsche
+                </span>
+              </div>
+              {adjustments.bgMode === "custom" && customPanelOpen ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-blue-600" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+              )}
             </button>
           </div>
 
-          {adjustments.bgMode === "custom" && (
+          {adjustments.bgMode === "custom" && customPanelOpen && (
             <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-3">
               {CUSTOM_COLOR_PRESETS.map((p) => (
                 <button
@@ -684,16 +829,28 @@ export default function PhotoEditor({
           </div>
         )}
 
-        {/* Primary CTA: Export / Print Order */}
-        <button
-          type="button"
-          onClick={handleProceed}
-          disabled={bgLoading}
-          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-blue-600 px-6 py-4 text-base font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:opacity-60"
-        >
-          <Download className="h-5 w-5" />
-          Weiter zu Download oder Druck-Versand
-        </button>
+        {/* Split Primary CTAs: Digital Download vs. Physical Print */}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => handleProceed("digital")}
+            disabled={bgLoading}
+            className="flex items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-4 text-sm font-bold text-white shadow-lg transition hover:bg-slate-800 disabled:opacity-60"
+          >
+            <Download className="h-5 w-5" />
+            Digital herunterladen
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleProceed("print")}
+            disabled={bgLoading}
+            className="flex items-center justify-center gap-2 rounded-2xl bg-blue-600 px-5 py-4 text-sm font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:opacity-60"
+          >
+            <Printer className="h-5 w-5" />
+            Gedruckt per Post bestellen
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -54,6 +54,9 @@ export default function HomePage() {
 
   const [demoOpen, setDemoOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportInitialTab, setExportInitialTab] = useState<"digital" | "print">(
+    "digital"
+  );
   const [exportSingleCanvas, setExportSingleCanvas] =
     useState<HTMLCanvasElement | null>(null);
   const [exportSheetCanvas, setExportSheetCanvas] =
@@ -552,10 +555,11 @@ export default function HomePage() {
             spec={activeSpec}
             analysis={analysis}
             onRetake={() => setStep("capture")}
-            onExportReady={(single, sheet, bgMode) => {
+            onExportReady={(single, sheet, bgMode, initialTab) => {
               setExportSingleCanvas(single);
               setExportSheetCanvas(sheet);
               setExportBgMode(bgMode);
+              setExportInitialTab(initialTab);
               setExportOpen(true);
             }}
           />
@@ -576,6 +580,7 @@ export default function HomePage() {
         singleCanvas={exportSingleCanvas}
         printSheetCanvas={exportSheetCanvas}
         bgMode={exportBgMode}
+        initialTab={exportInitialTab}
       />
     </div>
   );

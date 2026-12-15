@@ -27,6 +27,7 @@ interface ExportAndOrderModalProps {
   singleCanvas: HTMLCanvasElement | null;
   printSheetCanvas: HTMLCanvasElement | null;
   bgMode: BackgroundMode;
+  initialTab?: "digital" | "print";
 }
 
 const PRINT_PRICE_EUR = 3.9;
@@ -38,8 +39,9 @@ export default function ExportAndOrderModal({
   singleCanvas,
   printSheetCanvas,
   bgMode,
+  initialTab = "digital",
 }: ExportAndOrderModalProps) {
-  const [activeTab, setActiveTab] = useState<"digital" | "print">("digital");
+  const [activeTab, setActiveTab] = useState<"digital" | "print">(initialTab);
   const [singlePreviewUrl, setSinglePreviewUrl] = useState<string>("");
   const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string>("");
 
@@ -74,6 +76,12 @@ export default function ExportAndOrderModal({
   useEffect(() => {
     setCountry(spec.country);
   }, [spec.country]);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open || !singleCanvas || !printSheetCanvas) return;

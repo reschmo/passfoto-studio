@@ -299,9 +299,35 @@ export default function CameraCapture({
               <rect
                 width="300"
                 height="400"
-                fill="rgba(15, 23, 42, 0.32)"
+                fill={
+                  analysis?.overallPass
+                    ? "rgba(6, 78, 59, 0.22)"
+                    : "rgba(15, 23, 42, 0.34)"
+                }
                 mask="url(#head-cutout)"
               />
+
+              {/* Top camera lens direction cue */}
+              <rect
+                x="55"
+                y="14"
+                width="190"
+                height="24"
+                rx="12"
+                fill={analysis?.overallPass ? "#16a34a" : "rgba(15, 23, 42, 0.72)"}
+              />
+              <text
+                x="150"
+                y="30"
+                textAnchor="middle"
+                fill="#ffffff"
+                fontSize="10.5"
+                fontWeight="700"
+              >
+                {analysis?.overallPass
+                  ? "✓ Perfekt! Ruhig halten & auslösen"
+                  : "↑ Direkt in die Kamera-Linse blicken"}
+              </text>
 
               {/* Target Head Oval */}
               <ellipse
@@ -311,31 +337,73 @@ export default function CameraCapture({
                 ry="104"
                 fill="none"
                 stroke={guideColor}
-                strokeWidth="3"
+                strokeWidth={analysis?.overallPass ? "4" : "3"}
                 strokeDasharray={analysis?.overallPass ? "none" : "8 6"}
               />
 
-              {/* Eye line guide */}
+              {/* Center vertical axis */}
               <line
-                x1="55"
+                x1="150"
+                y1="78"
+                x2="150"
+                y2="272"
+                stroke={guideColor}
+                strokeWidth="0.9"
+                strokeDasharray="3 4"
+                opacity="0.55"
+              />
+
+              {/* Eye line guide + left/right eye target markers */}
+              <line
+                x1="60"
                 y1="162"
-                x2="245"
+                x2="240"
                 y2="162"
                 stroke={guideColor}
-                strokeWidth="1.2"
+                strokeWidth="1.4"
                 strokeDasharray="4 4"
-                opacity="0.8"
+                opacity="0.85"
+              />
+              <circle
+                cx="122"
+                cy="162"
+                r="10"
+                fill="none"
+                stroke={guideColor}
+                strokeWidth="1.3"
+                strokeDasharray="2 2"
+                opacity="0.85"
+              />
+              <circle
+                cx="178"
+                cy="162"
+                r="10"
+                fill="none"
+                stroke={guideColor}
+                strokeWidth="1.3"
+                strokeDasharray="2 2"
+                opacity="0.85"
+              />
+
+              {/* Shoulder alignment guide */}
+              <path
+                d="M 55 348 Q 150 315 245 348"
+                fill="none"
+                stroke={guideColor}
+                strokeWidth="1.8"
+                strokeDasharray="5 5"
+                opacity="0.65"
               />
               <text
                 x="150"
-                y="305"
+                y="376"
                 textAnchor="middle"
                 fill="#ffffff"
-                fontSize="11"
+                fontSize="10.5"
                 fontWeight="600"
-                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.8)" }}
+                style={{ textShadow: "0 1px 4px rgba(0,0,0,0.85)" }}
               >
-                Schultern gerade • Direkt in die Linse blicken
+                Augen auf die Linie • Schultern waagerecht
               </text>
             </svg>
           )}
