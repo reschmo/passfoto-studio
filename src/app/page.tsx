@@ -1,0 +1,582 @@
+"use client";
+
+import React, { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  FileCheck2,
+  HelpCircle,
+  Info,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from "lucide-react";
+import {
+  BIOMETRIC_SPECS,
+  COUNTRIES,
+  CountryCode,
+  getSpecsByCountry,
+} from "@/lib/biometricSpecs";
+import {
+  BiometricAnalysisResult,
+  evaluateFaceDetection,
+  getImageFaceLandmarker,
+} from "@/lib/biometricAnalyzer";
+import type { BackgroundMode } from "@/lib/photoExport";
+import CameraCapture from "@/components/CameraCapture";
+import PhotoEditor from "@/components/PhotoEditor";
+import DemoModal, { createDemoPortraitCanvas } from "@/components/DemoModal";
+import ExportAndOrderModal from "@/components/ExportAndOrderModal";
+
+type StudioStep = "select" | "capture" | "edit";
+type CaptureMode = "camera" | "upload";
+
+export default function HomePage() {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [selectedCountry, setSelectedCountry] = useState<CountryCode>("DE");
+  const [selectedSpecId, setSelectedSpecId] =
+    useState<string>("de-fuehrerschein");
+  const [step, setStep] = useState<StudioStep>("select");
+  const [captureMode, setCaptureMode] = useState<CaptureMode>("camera");
+
+  const [sourceImage, setSourceImage] = useState<
+    HTMLImageElement | HTMLCanvasElement | null
+  >(null);
+  const [analysis, setAnalysis] = useState<BiometricAnalysisResult | null>(
+    null
+  );
+
+  const [uploadChecking, setUploadChecking] = useState(false);
+  const [uploadError, setUploadError] = useState<string>("");
+
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportSingleCanvas, setExportSingleCanvas] =
+    useState<HTMLCanvasElement | null>(null);
+  const [exportSheetCanvas, setExportSheetCanvas] =
+    useState<HTMLCanvasElement | null>(null);
+  const [exportBgMode, setExportBgMode] =
+    useState<BackgroundMode>("original");
+
+  const countrySpecs = getSpecsByCountry(selectedCountry);
+  const activeSpec =
+    BIOMETRIC_SPECS.find((s) => s.id === selectedSpecId) || countrySpecs[0];
+
+  const handleSelectCountry = (code: CountryCode) => {
+    setSelectedCountry(code);
+    const first = getSpecsByCountry(code)[0];
+    if (first) setSelectedSpecId(first.id);
+  };
+
+  const handleCameraCapture = (
+    canvas: HTMLCanvasElement,
+    camAnalysis: BiometricAnalysisResult | null
+  ) => {
+    setSourceImage(canvas);
+    setAnalysis(camAnalysis);
+    setStep("edit");
+  };
+
+  const handleFileUpload = async (file: File) => {
+    setUploadError("");
+    setUploadChecking(true);
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("Datei konnte nicht gelesen werden."));
+        reader.readAsDataURL(file);
+      });
+
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Bildformat wird nicht unterstützt."));
+        el.src = dataUrl;
+      });
+
+      let detected: BiometricAnalysisResult | null = null;
+      try {
+        const landmarker = await getImageFaceLandmarker();
+        const res = landmarker.detect(img);
+        detected = evaluateFaceDetection(
+          res.faceLandmarks,
+          res.faceBlendshapes,
+          res.facialTransformationMatrixes,
+          img.naturalWidth,
+          img.naturalHeight,
+          activeSpec,
+          img,
+          undefined,
+          false
+        );
+      } catch {
+        // Fallback if WASM offline: allow manual cropping in editor
+        detected = null;
+      }
+
+      if (detected && !detected.faceDetected) {
+        setUploadError(
+          "Kein Gesicht erkannt. Bitte lade ein klares Frontal-Porträtfoto hoch."
+        );
+        setUploadChecking(false);
+        return;
+      }
+
+      if (detected && detected.multipleFaces) {
+        setUploadError(
+          "Es wurden mehrere Gesichter erkannt. Für ein Passfoto darf nur eine Person im Bild sein."
+        );
+        setUploadChecking(false);
+        return;
+      }
+
+      setSourceImage(img);
+      setAnalysis(detected);
+      setStep("edit");
+    } catch (err: any) {
+      setUploadError(err?.message || "Foto konnte nicht geladen werden.");
+    } finally {
+      setUploadChecking(false);
+    }
+  };
+
+  const handleUseDemo = (demoCanvas: HTMLCanvasElement) => {
+    setSourceImage(demoCanvas);
+    setAnalysis({
+      faceDetected: true,
+      multipleFaces: false,
+      overallPass: true,
+      score: 100,
+      primaryHint: "Demo-Porträt geladen — teste Hintergrund & Zuschnitt!",
+      checks: [
+        {
+          id: "pose",
+          label: "Kopfhaltung",
+          passed: true,
+          status: "ok",
+          hint: "Frontal & gerade",
+        },
+        {
+          id: "eyes",
+          label: "Augen geöffnet",
+          passed: true,
+          status: "ok",
+          hint: "Klar sichtbar",
+        },
+        {
+          id: "expression",
+          label: "Gesichtsausdruck",
+          passed: true,
+          status: "ok",
+          hint: "Neutral, Mund geschlossen",
+        },
+        {
+          id: "framing",
+          label: "Auflösung & Zuschnitt",
+          passed: true,
+          status: "ok",
+          hint: "Optimale Biometrie-Größe",
+        },
+      ],
+      cropRect: {
+        sx: 120,
+        sy: 110,
+        sw: 660,
+        sh: Math.round((660 * activeSpec.heightMm) / activeSpec.widthMm),
+        outOfBounds: false,
+      },
+      pose: { yaw: 0, pitch: 0, roll: 0 },
+      metrics: {
+        faceHeightRatio: 0.72,
+        eyeLineRatio: 0.43,
+        lightingBalance: 0.96,
+      },
+    });
+    setStep("edit");
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setStep("select")}
+            className="flex items-center gap-2.5 text-left"
+          >
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+              <Camera className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-base font-extrabold tracking-tight text-slate-900">
+                Passfoto-Studio
+              </div>
+              <div className="text-[11px] font-medium text-slate-500">
+                DE • AT • CH Biometrie-Generator
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 sm:inline-flex">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              100 % Lokal im Browser
+            </span>
+            <button
+              type="button"
+              onClick={() => setDemoOpen(true)}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
+            >
+              <HelpCircle className="h-4 w-4 text-blue-600" />
+              <span>Demo & Anleitung</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Progress Stepper */}
+      <div className="mx-auto max-w-6xl px-4 pt-5 sm:px-6">
+        <div className="flex items-center justify-center gap-2 text-xs font-semibold sm:gap-4">
+          {[
+            { id: "select", num: 1, label: "Land & Dokument" },
+            { id: "capture", num: 2, label: "Foto / Upload" },
+            { id: "edit", num: 3, label: "Hintergrund & Export" },
+          ].map((s, idx) => {
+            const isCurrent = step === s.id;
+            const isDone =
+              (step === "capture" && idx === 0) ||
+              (step === "edit" && idx < 2);
+            return (
+              <React.Fragment key={s.id}>
+                <button
+                  type="button"
+                  disabled={s.id === "edit" && !sourceImage}
+                  onClick={() => {
+                    if (s.id === "select") setStep("select");
+                    if (s.id === "capture") setStep("capture");
+                    if (s.id === "edit" && sourceImage) setStep("edit");
+                  }}
+                  className={`flex items-center gap-2 rounded-full px-3 py-1.5 transition ${
+                    isCurrent
+                      ? "bg-blue-600 text-white shadow-sm"
+                      : isDone
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-slate-200/70 text-slate-500"
+                  }`}
+                >
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white/20 text-[11px] font-bold">
+                    {isDone ? "✓" : s.num}
+                  </span>
+                  <span>{s.label}</span>
+                </button>
+                {idx < 2 && (
+                  <div className="hidden h-px w-8 bg-slate-300 sm:block" />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Workspace */}
+      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+        {/* STEP 1: COUNTRY & DOCUMENT SELECTION */}
+        {step === "select" && (
+          <div className="space-y-6">
+            <div className="text-center">
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+                Biometrische Passbilder sofort online erstellen
+              </h1>
+              <p className="mx-auto mt-2 max-w-2xl text-sm text-slate-600">
+                Mit Live-Kamera-Führung auf Handy & PC, automatischer
+                Hintergrundentfernung und exakten Maßen für Deutschland,
+                Österreich und die Schweiz.
+              </p>
+            </div>
+
+            {/* Country Selector */}
+            <div className="mx-auto flex max-w-md justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs">
+              {COUNTRIES.map((c) => (
+                <button
+                  key={c.code}
+                  type="button"
+                  onClick={() => handleSelectCountry(c.code)}
+                  className={`flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold transition ${
+                    selectedCountry === c.code
+                      ? "bg-slate-900 text-white shadow-sm"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  <span className="text-base">{c.flag}</span>
+                  <span>{c.name}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Document Cards */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {countrySpecs.map((spec) => {
+                const isSelected = activeSpec.id === spec.id;
+                return (
+                  <button
+                    key={spec.id}
+                    type="button"
+                    onClick={() => setSelectedSpecId(spec.id)}
+                    className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                      isSelected
+                        ? "border-blue-600 bg-blue-50/70 ring-2 ring-blue-600/20"
+                        : "border-slate-200 bg-white hover:border-slate-300 hover:shadow-xs"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-bold text-slate-900">
+                          {spec.documentName}
+                        </span>
+                        <span className="shrink-0 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                          {spec.widthMm} × {spec.heightMm} mm
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {spec.subtitle}
+                      </p>
+                    </div>
+
+                    {spec.legalNotice?.level === "warning" && (
+                      <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-amber-100/80 px-2.5 py-1 text-[11px] font-semibold text-amber-900">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                        E-Passfoto-Pflicht (DE Mai 2025) beachten
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Selected Spec Details & Legal Notice */}
+            <div className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:grid-cols-12">
+              <div className="space-y-3 lg:col-span-7">
+                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                  <FileCheck2 className="h-5 w-5 text-blue-600" />
+                  Anforderungen: {activeSpec.countryFlag}{" "}
+                  {activeSpec.documentName}
+                </h2>
+                <ul className="space-y-1.5">
+                  {activeSpec.rulesSummary.map((rule, i) => (
+                    <li
+                      key={i}
+                      className="flex items-start gap-2 text-xs text-slate-700"
+                    >
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      <span>{rule}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                {activeSpec.legalNotice && (
+                  <div
+                    className={`mt-3 rounded-xl border p-3 text-xs ${
+                      activeSpec.legalNotice.level === "warning"
+                        ? "border-amber-200 bg-amber-50 text-amber-950"
+                        : "border-blue-200 bg-blue-50 text-blue-950"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-bold">
+                      {activeSpec.legalNotice.level === "warning" ? (
+                        <AlertTriangle className="h-4 w-4 text-amber-600" />
+                      ) : (
+                        <Info className="h-4 w-4 text-blue-600" />
+                      )}
+                      {activeSpec.legalNotice.title}
+                    </div>
+                    <p className="mt-1 leading-relaxed opacity-90">
+                      {activeSpec.legalNotice.message}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-center gap-3 border-t border-slate-100 pt-4 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCaptureMode("camera");
+                    setStep("capture");
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700"
+                >
+                  <Camera className="h-5 w-5" />
+                  Foto jetzt mit Kamera machen
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCaptureMode("upload");
+                    setStep("capture");
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-800 transition hover:bg-slate-50"
+                >
+                  <Upload className="h-4 w-4" />
+                  Vorhandenes Foto hochladen
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleUseDemo(createDemoPortraitCanvas())}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-200"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                  Ohne Kamera testen (Demo-Foto laden)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 2: CAMERA OR UPLOAD */}
+        {step === "capture" && (
+          <div className="mx-auto max-w-2xl space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {activeSpec.countryFlag} {activeSpec.documentName} (
+                  {activeSpec.widthMm} × {activeSpec.heightMm} mm)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Wähle zwischen Live-Kamera-Assistent oder Datei-Upload.
+                </p>
+              </div>
+
+              <div className="flex rounded-xl border border-slate-200 bg-white p-1">
+                <button
+                  type="button"
+                  onClick={() => setCaptureMode("camera")}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    captureMode === "camera"
+                      ? "bg-blue-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  Kamera
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaptureMode("upload")}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    captureMode === "upload"
+                      ? "bg-blue-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Foto hochladen
+                </button>
+              </div>
+            </div>
+
+            {captureMode === "camera" ? (
+              <CameraCapture
+                spec={activeSpec}
+                onCapture={handleCameraCapture}
+                onCancel={() => setCaptureMode("upload")}
+              />
+            ) : (
+              <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center shadow-sm">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/heic"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleFileUpload(f);
+                  }}
+                />
+
+                {uploadChecking ? (
+                  <div className="flex flex-col items-center gap-3 py-8">
+                    <Loader2 className="h-10 w-10 animate-spin text-blue-600" />
+                    <p className="text-sm font-semibold text-slate-800">
+                      Foto wird auf Pass-Konformität geprüft...
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Gesicht, Kopfhaltung, Auflösung und Biometrie werden
+                      lokal analysiert.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-3 py-4">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
+                      <Upload className="h-7 w-7" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Foto vom Handy oder Computer auswählen
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Wir prüfen automatisch, ob das Bild für dein Passfoto
+                        geeignet ist, und schneiden es exakt zu.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="mt-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700"
+                    >
+                      Bilddatei auswählen (JPG, PNG, WEBP)
+                    </button>
+                    {uploadError && (
+                      <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800">
+                        {uploadError}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 3: BACKGROUND EDITOR & EXPORT */}
+        {step === "edit" && sourceImage && (
+          <PhotoEditor
+            sourceImage={sourceImage}
+            spec={activeSpec}
+            analysis={analysis}
+            onRetake={() => setStep("capture")}
+            onExportReady={(single, sheet, bgMode) => {
+              setExportSingleCanvas(single);
+              setExportSheetCanvas(sheet);
+              setExportBgMode(bgMode);
+              setExportOpen(true);
+            }}
+          />
+        )}
+      </main>
+
+      {/* Modals */}
+      <DemoModal
+        open={demoOpen}
+        onClose={() => setDemoOpen(false)}
+        onUseDemoPhoto={handleUseDemo}
+      />
+
+      <ExportAndOrderModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        spec={activeSpec}
+        singleCanvas={exportSingleCanvas}
+        printSheetCanvas={exportSheetCanvas}
+        bgMode={exportBgMode}
+      />
+    </div>
+  );
+}
