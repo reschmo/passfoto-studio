@@ -89,9 +89,9 @@ export default function ExportAndOrderModal({
     if (!open || !singleCanvas || !printSheetCanvas) return;
     const isTransparent = bgMode === "transparent";
     setSinglePreviewUrl(
-      singleCanvas.toDataURL(isTransparent ? "image/png" : "image/jpeg", 0.92)
+      singleCanvas.toDataURL(isTransparent ? "image/png" : "image/jpeg", 0.96)
     );
-    setSheetPreviewUrl(printSheetCanvas.toDataURL("image/jpeg", 0.9));
+    setSheetPreviewUrl(printSheetCanvas.toDataURL("image/jpeg", 0.94));
   }, [open, singleCanvas, printSheetCanvas, bgMode]);
 
   if (!open || !singleCanvas || !printSheetCanvas) return null;
@@ -116,10 +116,10 @@ export default function ExportAndOrderModal({
       const blob = await canvasToDpiBlob(
         singleCanvas,
         isTransparent ? "image/png" : "image/jpeg",
-        600
+        1200
       );
       const ext = isTransparent ? "png" : "jpg";
-      triggerBlobDownload(blob, `passfoto-${spec.id}-600dpi.${ext}`);
+      triggerBlobDownload(blob, `passfoto-${spec.id}-ultra-hd.${ext}`);
     } finally {
       setDownloading(null);
     }
@@ -129,8 +129,8 @@ export default function ExportAndOrderModal({
     if (requirePayment && !donatedOrPaid) return;
     setDownloading("sheet");
     try {
-      const blob = await canvasToDpiBlob(printSheetCanvas, "image/jpeg", 300);
-      triggerBlobDownload(blob, `passfoto-druckbogen-10x15-${spec.id}.jpg`);
+      const blob = await canvasToDpiBlob(printSheetCanvas, "image/jpeg", 600);
+      triggerBlobDownload(blob, `passfoto-druckbogen-10x15-600dpi-${spec.id}.jpg`);
     } finally {
       setDownloading(null);
     }
@@ -217,7 +217,8 @@ export default function ExportAndOrderModal({
             <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
               <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <span className="mb-2 text-xs font-semibold text-slate-600">
-                  Einzelbild (600 DPI)
+                  Einzelbild (1200 DPI Ultra-HD • {spec.exportWidthPx}×
+                  {spec.exportHeightPx} px)
                 </span>
                 {singlePreviewUrl && (
                   <img
@@ -235,7 +236,7 @@ export default function ExportAndOrderModal({
 
               <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <span className="mb-2 text-xs font-semibold text-slate-600">
-                  Druckbogen 10 × 15 cm (6 Fotos)
+                  Druckbogen 10 × 15 cm (600 DPI HD • 6 Fotos)
                 </span>
                 {sheetPreviewUrl && (
                   <img

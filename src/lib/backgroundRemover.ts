@@ -81,8 +81,8 @@ export async function generatePortraitAlphaMask(
       ? sourceImage.naturalHeight
       : sourceImage.height;
 
-  // Full mask output canvas (capped at 1280px max dim, mapped to srcW x srcH during export)
-  const maxDim = 1280;
+  // Full mask output canvas (up to 1800px max dim for razor-sharp Ultra-HD matting)
+  const maxDim = 1800;
   const fullScale = Math.min(1, maxDim / Math.max(srcW, srcH));
   const fullW = Math.max(1, Math.round(srcW * fullScale));
   const fullH = Math.max(1, Math.round(srcH * fullScale));
@@ -110,8 +110,8 @@ export async function generatePortraitAlphaMask(
     roiH = Math.max(64, roiBottom - roiY);
   }
 
-  // Draw ROI onto a clean 768px work canvas for MediaPipe segmentation
-  const roiMaxDim = 768;
+  // Draw ROI onto a clean 1024px work canvas for MediaPipe segmentation
+  const roiMaxDim = 1024;
   const roiScale = Math.min(1, roiMaxDim / Math.max(roiW, roiH));
   const workW = Math.max(64, Math.round(roiW * roiScale));
   const workH = Math.max(64, Math.round(roiH * roiScale));

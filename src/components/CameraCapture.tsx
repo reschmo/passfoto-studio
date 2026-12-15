@@ -26,11 +26,35 @@ import {
 interface CameraCaptureProps {
   spec: BiometricSpec;
   onCapture: (
-    capturedCanvas: HTMLCanvasElement,
+    capturedSource: HTMLImageElement | HTMLCanvasElement,
     analysis: BiometricAnalysisResult | null
   ) => void;
   onNativePhotoFile?: (file: File) => void;
   onCancel?: () => void;
+}
+
+/**
+ * Decodes a camera JPEG/PNG Blob into a native HTMLImageElement.
+ * Unlike createImageBitmap(..., { imageOrientation: "from-image" }),
+ * HTMLImageElement works in 100% of browsers without TypeError, honors EXIF rotation
+ * automatically, and preserves full hardware ISP resolution and color profiles.
+ */
+function decodeBlobToImage(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      // Keep object URL alive briefly or revoke after decode; revoking after onload is safe for drawn images,
+      // Wait: since PhotoEditor & PhotoProcessingScreen read img.src / drawImage(img) later,
+      // convert once to data URL OR revoke on page unload? Actually keeping blob URL alive for session is tiny (~2MB) and zero re-compression!
+      resolve(img);
+    };
+    img.onerror = (e) => {
+      URL.revokeObjectURL(url);
+      reject(e);
+    };
+    img.src = url;
+  });
 }
 
 export default function CameraCapture({
@@ -44,6 +68,7 @@ export default function CameraCapture({
   const nativeInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+  const isCapturingRef = useRef<boolean>(false);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastVideoTimeRef = useRef<number>(-1);
   const stableOkSinceRef = useRef<number | null>(null);
@@ -96,102 +121,108 @@ export default function CameraCapture({
   };
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () =>
+      setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
   const captureFrame = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
+    if (
+      !video ||
+      video.videoWidth === 0 ||
+      video.videoHeight === 0 ||
+      isCapturingRef.current
+    ) {
+      return;
+    }
 
+    isCapturingRef.current = true;
     setCameraState("capturing");
 
-    let canvas: HTMLCanvasElement | null = null;
+    // Stop the live MediaPipe loop immediately so CPU & Camera ISP have 100% resources for still capture
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
 
-    // 1. Prefer native ImageCapture.takePhoto() at max sensor resolution & EXIF-aware orientation
-    try {
-      const track = streamRef.current?.getVideoTracks()?.[0];
-      if (track && typeof (window as any).ImageCapture === "function") {
-        const ic = new (window as any).ImageCapture(track);
-        let photoSettings: Record<string, number> | undefined;
+    let capturedSource: HTMLImageElement | HTMLCanvasElement | null = null;
+    let capturedW = 0;
+    let capturedH = 0;
+
+    // 1. Hardware Still-Photo Pipeline (ImageCapture.takePhoto)
+    // Uses the camera's real still-image sensor mode (12MP+ on Android, max UVC still pin on Windows)
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (track && typeof (window as any).ImageCapture === "function") {
+      const ic = new (window as any).ImageCapture(track);
+      let blob: Blob | null = null;
+
+      // Attempt A: Request exact hardware maximum photo dimensions (never distort aspect ratio!)
+      try {
+        const caps = await ic.getPhotoCapabilities();
+        if (caps?.imageWidth?.max && caps?.imageHeight?.max) {
+          blob = await ic.takePhoto({
+            imageWidth: caps.imageWidth.max,
+            imageHeight: caps.imageHeight.max,
+          });
+        }
+      } catch {
+        blob = null;
+      }
+
+      // Attempt B: Many Windows UVC & Android drivers reject explicit photoSettings but succeed with default takePhoto()!
+      if (!blob) {
         try {
-          const caps = await ic.getPhotoCapabilities();
-          if (caps?.imageWidth?.max && caps?.imageHeight?.max) {
-            photoSettings = {
-              imageWidth: Math.min(3000, caps.imageWidth.max),
-              imageHeight: Math.min(3000, caps.imageHeight.max),
-            };
+          blob = await ic.takePhoto();
+        } catch {
+          blob = null;
+        }
+      }
+
+      if (blob && blob.size > 1024) {
+        try {
+          const img = await decodeBlobToImage(blob);
+          if (img.naturalWidth >= video.videoWidth * 0.9) {
+            capturedSource = img;
+            capturedW = img.naturalWidth;
+            capturedH = img.naturalHeight;
           }
         } catch {
-          photoSettings = undefined;
+          capturedSource = null;
         }
-        const blob: Blob = await ic.takePhoto(photoSettings);
-        const bitmap = await createImageBitmap(blob, {
-          imageOrientation: "from-image",
-        });
-        canvas = document.createElement("canvas");
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        const bCtx = canvas.getContext("2d")!;
-        bCtx.imageSmoothingEnabled = true;
-        bCtx.imageSmoothingQuality = "high";
-        bCtx.drawImage(bitmap, 0, 0);
-        bitmap.close();
       }
-    } catch {
-      canvas = null;
     }
 
-    // 2. Fallback: 3-frame burst averaging for low-noise high-resolution video capture (un-mirrored)
-    if (!canvas) {
+    // 2. Crisp Single-Frame High-Res Video Fallback (Firefox / Safari / Webcams without still pin)
+    // Single instant frame — NO multi-frame averaging (prevents motion blur!)
+    if (!capturedSource) {
       const w = video.videoWidth;
       const h = video.videoHeight;
-      canvas = document.createElement("canvas");
+      const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-
-      const frames = 3;
-      const accum = new Float32Array(w * h * 3);
-      for (let f = 0; f < frames; f++) {
-        if (f > 0) {
-          await new Promise((r) => setTimeout(r, 55));
-        }
-        ctx.drawImage(video, 0, 0, w, h);
-        const frameData = ctx.getImageData(0, 0, w, h).data;
-        for (let i = 0, j = 0; i < frameData.length; i += 4, j += 3) {
-          accum[j] += frameData[i];
-          accum[j + 1] += frameData[i + 1];
-          accum[j + 2] += frameData[i + 2];
-        }
-      }
-      const avgImg = ctx.createImageData(w, h);
-      const out = avgImg.data;
-      for (let i = 0, j = 0; i < out.length; i += 4, j += 3) {
-        out[i] = Math.round(accum[j] / frames);
-        out[i + 1] = Math.round(accum[j + 1] / frames);
-        out[i + 2] = Math.round(accum[j + 2] / frames);
-        out[i + 3] = 255;
-      }
-      ctx.putImageData(avgImg, 0, 0);
+      const ctx = canvas.getContext("2d")!;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(video, 0, 0, w, h);
+      capturedSource = canvas;
+      capturedW = w;
+      capturedH = h;
     }
 
-    // 3. Run fresh high-res IMAGE-mode biometric evaluation on the captured photo
+    // 3. Run fresh IMAGE-mode biometric evaluation on the full-resolution photo
     let finalAnalysis: BiometricAnalysisResult | null = analysis;
     try {
       const imgLandmarker = await getImageFaceLandmarker();
-      const res = imgLandmarker.detect(canvas);
+      const res = imgLandmarker.detect(capturedSource);
       finalAnalysis = evaluateFaceDetection(
         res.faceLandmarks,
         res.faceBlendshapes,
         res.facialTransformationMatrixes,
-        canvas.width,
-        canvas.height,
+        capturedW,
+        capturedH,
         spec,
-        canvas,
+        capturedSource,
         undefined,
         false,
         false
@@ -204,7 +235,8 @@ export default function CameraCapture({
       document.exitFullscreen().catch(() => {});
     }
     stopStream();
-    onCapture(canvas, finalAnalysis);
+    isCapturingRef.current = false;
+    onCapture(capturedSource, finalAnalysis);
   }, [analysis, onCapture, spec, stopStream]);
 
   // Countdown timer effect when auto-shutter triggers
@@ -221,14 +253,16 @@ export default function CameraCapture({
     return () => clearTimeout(timer);
   }, [countdown, captureFrame]);
 
-  // Initialize camera + enumerate devices + MediaPipe FaceLandmarker
+  // Initialize camera at TRUE hardware maximum resolution (avoiding 4:3 vs 16:9 VGA fallback trap!)
   useEffect(() => {
     let cancelled = false;
+    isCapturingRef.current = false;
 
     async function init() {
       stopStream();
       setCameraState("starting");
       setCameraError("");
+      setStreamRes("");
       stableOkSinceRef.current = null;
       setCountdown(null);
 
@@ -245,44 +279,84 @@ export default function CameraCapture({
       }
 
       try {
-        const videoConstraints: MediaTrackConstraints = selectedDeviceId
+        // Step 1: Open camera with unconstrained aspect ratio + high ideal width
+        // (Do NOT pass a 4:3 height like 1920 alongside 2560, because 16:9 laptop webcams
+        // match 4:3 by dropping all the way down to 640x480 VGA!)
+        const initialVideoConstraints: MediaTrackConstraints = selectedDeviceId
           ? {
               deviceId: { exact: selectedDeviceId },
-              width: { ideal: 3840, min: 640 },
-              height: { ideal: 2160, min: 480 },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
             }
           : {
               facingMode: { ideal: facingMode },
-              width: { ideal: 3840, min: 640 },
-              height: { ideal: 2160, min: 480 },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
             };
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: videoConstraints,
-          audio: false,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: initialVideoConstraints,
+            audio: false,
+          });
+        } catch {
+          // Graceful fallback if driver dislikes high ideal values
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: selectedDeviceId
+              ? { deviceId: { exact: selectedDeviceId } }
+              : { facingMode: { ideal: facingMode } },
+            audio: false,
+          });
+        }
 
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
 
-        // Request continuous autofocus, exposure & white balance if camera supports it
-        try {
-          const track = stream.getVideoTracks()?.[0];
-          if (track && typeof track.applyConstraints === "function") {
-            await track.applyConstraints({
-              advanced: [
-                {
-                  focusMode: "continuous",
-                  exposureMode: "continuous",
-                  whiteBalanceMode: "continuous",
-                } as MediaTrackConstraintSet,
-              ],
-            });
+        // Step 2: Query the hardware's TRUE maximum capabilities and upgrade the track to its exact native max!
+        const track = stream.getVideoTracks()?.[0];
+        if (track && typeof track.getCapabilities === "function") {
+          try {
+            const caps = track.getCapabilities() as MediaTrackCapabilities & {
+              width?: { max?: number };
+              height?: { max?: number };
+              focusMode?: string[];
+              exposureMode?: string[];
+              whiteBalanceMode?: string[];
+            };
+            const maxW = caps?.width?.max;
+            const maxH = caps?.height?.max;
+            if (maxW && maxH && maxW >= 1280) {
+              // Cap live video stream at 3840x2160 so preview stays smooth while razor-sharp
+              const targetW = Math.min(3840, maxW);
+              const targetH = Math.min(2160, maxH);
+              await track.applyConstraints({
+                width: { ideal: targetW },
+                height: { ideal: targetH },
+              });
+            }
+
+            // Enable continuous hardware autofocus / auto-exposure if supported
+            const adv: Record<string, string> = {};
+            if (caps.focusMode?.includes("continuous")) {
+              adv.focusMode = "continuous";
+            }
+            if (caps.exposureMode?.includes("continuous")) {
+              adv.exposureMode = "continuous";
+            }
+            if (caps.whiteBalanceMode?.includes("continuous")) {
+              adv.whiteBalanceMode = "continuous";
+            }
+            if (Object.keys(adv).length > 0) {
+              await track
+                .applyConstraints({ advanced: [adv as MediaTrackConstraintSet] })
+                .catch(() => {});
+            }
+          } catch {
+            // Keep negotiated stream if capabilities upgrade fails
           }
-        } catch {
-          // Not all webcams/browsers support advanced focus/exposure modes
         }
 
         streamRef.current = stream;
@@ -293,9 +367,7 @@ export default function CameraCapture({
           const cams = allDevices.filter((d) => d.kind === "videoinput");
           if (!cancelled) {
             setVideoDevices(cams);
-            const activeTrackDeviceId = stream
-              .getVideoTracks()?.[0]
-              ?.getSettings()?.deviceId;
+            const activeTrackDeviceId = track?.getSettings()?.deviceId;
             if (!selectedDeviceId && activeTrackDeviceId) {
               setSelectedDeviceId(activeTrackDeviceId);
             }
@@ -307,13 +379,16 @@ export default function CameraCapture({
         if (videoRef.current) {
           const v = videoRef.current;
           v.srcObject = stream;
-          v.onloadedmetadata = () => {
+          const updateMeta = () => {
             if (v.videoWidth > 0 && v.videoHeight > 0) {
               setVideoAspect(`${v.videoWidth} / ${v.videoHeight}`);
               setStreamRes(`${v.videoWidth}×${v.videoHeight}`);
             }
           };
+          v.onloadedmetadata = updateMeta;
+          v.onresize = updateMeta;
           await v.play();
+          updateMeta();
         }
         setCameraState("ready");
       } catch (err: any) {
@@ -329,7 +404,7 @@ export default function CameraCapture({
         return;
       }
 
-      // Load FaceLandmarker
+      // Step 3: Load FaceLandmarker (throttled to ~10 FPS so video ISP & autofocus stay 100% smooth!)
       try {
         const landmarker = await getVideoFaceLandmarker();
         if (cancelled) return;
@@ -339,18 +414,22 @@ export default function CameraCapture({
           scratchCanvasRef.current = document.createElement("canvas");
         }
 
+        let lastAnalyzeMs = 0;
         const loop = () => {
-          if (cancelled) return;
+          if (cancelled || isCapturingRef.current) return;
+          const now = performance.now();
           const video = videoRef.current;
           if (
+            now - lastAnalyzeMs >= 95 &&
             video &&
             video.readyState >= 2 &&
             video.videoWidth > 0 &&
             video.currentTime !== lastVideoTimeRef.current
           ) {
+            lastAnalyzeMs = now;
             lastVideoTimeRef.current = video.currentTime;
             try {
-              const res = landmarker.detectForVideo(video, performance.now());
+              const res = landmarker.detectForVideo(video, now);
               const evaluated = evaluateFaceDetection(
                 res.faceLandmarks,
                 res.faceBlendshapes,
@@ -367,7 +446,7 @@ export default function CameraCapture({
 
               if (evaluated.overallPass) {
                 if (stableOkSinceRef.current === null) {
-                  stableOkSinceRef.current = performance.now();
+                  stableOkSinceRef.current = now;
                 }
               } else {
                 stableOkSinceRef.current = null;
@@ -433,44 +512,46 @@ export default function CameraCapture({
         />
       )}
 
-      {/* Top Controls: Device Selector (Desktop/Multi-cam) + Status Banner + Close (Mobile) */}
+      {/* Top Controls: Device Selector + Resolution Badge + Native HD Camera + Close */}
       <div className="flex flex-col gap-2 bg-slate-950/90 px-3 py-2.5 sm:bg-transparent sm:p-0">
-        <div className="flex items-center justify-between gap-2">
-          {/* Camera Selector Dropdown for Laptop/PC with multiple cameras */}
-          {videoDevices.length > 1 ? (
-            <select
-              value={selectedDeviceId}
-              onChange={(e) => setSelectedDeviceId(e.target.value)}
-              aria-label="Kamera auswählen"
-              className="max-w-[230px] truncate rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white sm:max-w-xs sm:border-slate-300 sm:bg-white sm:text-slate-800"
-            >
-              {videoDevices.map((dev, i) => (
-                <option key={dev.deviceId} value={dev.deviceId}>
-                  {dev.label || `Kamera ${i + 1}`}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-xs font-semibold text-white sm:text-slate-700">
-              {spec.countryFlag} {spec.documentName}
-              {streamRes && (
-                <span className="ml-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 sm:bg-slate-100 sm:text-slate-600">
-                  {streamRes}
-                </span>
-              )}
-            </span>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {videoDevices.length > 1 ? (
+              <select
+                value={selectedDeviceId}
+                onChange={(e) => setSelectedDeviceId(e.target.value)}
+                aria-label="Kamera auswählen"
+                className="max-w-[210px] truncate rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white sm:max-w-xs sm:border-slate-300 sm:bg-white sm:text-slate-800"
+              >
+                {videoDevices.map((dev, i) => (
+                  <option key={dev.deviceId} value={dev.deviceId}>
+                    {dev.label || `Kamera ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-xs font-semibold text-white sm:text-slate-700">
+                {spec.countryFlag} {spec.documentName}
+              </span>
+            )}
+
+            {streamRes && (
+              <span className="rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300 sm:bg-emerald-100 sm:text-emerald-800">
+                {streamRes}
+              </span>
+            )}
+          </div>
 
           <div className="flex items-center gap-1.5">
             {onNativePhotoFile && (
               <button
                 type="button"
                 onClick={() => nativeInputRef.current?.click()}
-                className="flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-500"
-                title="Öffnet die native Handy-Kamera-App für maximale HDR-Qualität"
+                className="flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm hover:bg-emerald-500"
+                title="Öffnet die originale Handy-Kamera-App für volle 12MP+ HDR-Schärfe"
               >
                 <Smartphone className="h-3.5 w-3.5" />
-                <span>Handy-Kamera (HD)</span>
+                <span>Original Handy-Kamera (12MP+)</span>
               </button>
             )}
 
@@ -543,7 +624,7 @@ export default function CameraCapture({
         </div>
       </div>
 
-      {/* Live Video Viewport — takes full remaining height on mobile, clean card on desktop */}
+      {/* Live Video Viewport */}
       <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-950 sm:mx-auto sm:w-full sm:max-w-lg sm:flex-none sm:rounded-2xl sm:border-2 sm:border-slate-200 sm:shadow-xl">
         <div
           className="relative flex h-full max-h-full w-full items-center justify-center sm:max-h-[60dvh]"
@@ -688,8 +769,8 @@ export default function CameraCapture({
               )}
               <p className="text-xs font-medium sm:text-sm">
                 {cameraState === "capturing"
-                  ? "Foto wird in höchster Qualität aufgenommen..."
-                  : "Kamera wird gestartet..."}
+                  ? "Foto wird in voller Sensor-Auflösung aufgenommen..."
+                  : "Kamera wird in höchster Auflösung gestartet..."}
               </p>
             </div>
           )}

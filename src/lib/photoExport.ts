@@ -30,8 +30,8 @@ export const DEFAULT_ADJUSTMENTS: EditorAdjustments = {
   rotationDeg: 0,
   brightness: 0,
   contrast: 0,
-  edgeSoftness: 0.6,
-  autoEnhance: true,
+  edgeSoftness: 0.5,
+  autoEnhance: false,
 };
 
 /**
@@ -334,11 +334,11 @@ export function renderPrintSheetCanvas(
   singlePhotoCanvas: HTMLCanvasElement,
   spec: BiometricSpec
 ): HTMLCanvasElement {
-  // 15 x 10 cm landscape @ 300 DPI = 1772 x 1181 px
-  const DPI = 300;
+  // 15 x 10 cm landscape @ 600 DPI = 3543 x 2362 px (full 827x1063 px per 35x45mm photo!)
+  const DPI = 600;
   const MM_TO_PX = DPI / 25.4;
-  const sheetW = Math.round(150 * MM_TO_PX); // 1772 px
-  const sheetH = Math.round(100 * MM_TO_PX); // 1181 px
+  const sheetW = Math.round(150 * MM_TO_PX); // 3543 px
+  const sheetH = Math.round(100 * MM_TO_PX); // 2362 px
 
   const photoW = Math.round(spec.widthMm * MM_TO_PX);
   const photoH = Math.round(spec.heightMm * MM_TO_PX);
@@ -347,6 +347,8 @@ export function renderPrintSheetCanvas(
   sheet.width = sheetW;
   sheet.height = sheetH;
   const ctx = sheet.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, sheetW, sheetH);
@@ -359,7 +361,7 @@ export function renderPrintSheetCanvas(
   const totalGridW = cols * photoW + (cols - 1) * gap;
   const totalGridH = rows * photoH + (rows - 1) * gap;
   const startX = Math.round((sheetW - totalGridW) / 2);
-  const startY = Math.round((sheetH - totalGridH) / 2) - 12;
+  const startY = Math.round((sheetH - totalGridH) / 2) - 24;
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -370,13 +372,13 @@ export function renderPrintSheetCanvas(
 
       // Subtle border & corner cut marks
       ctx.strokeStyle = "#CBD5E1";
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 2;
       ctx.strokeRect(x, y, photoW, photoH);
 
       // Corner ticks outside photo for clean scissor cutting
-      const tick = 12;
+      const tick = 24;
       ctx.strokeStyle = "#475569";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 3;
       ctx.beginPath();
       // Top-left
       ctx.moveTo(x - tick, y);
@@ -404,12 +406,12 @@ export function renderPrintSheetCanvas(
 
   // Helpful footer info on the print margin
   ctx.fillStyle = "#64748B";
-  ctx.font = "20px sans-serif";
+  ctx.font = "36px sans-serif";
   ctx.textAlign = "center";
   ctx.fillText(
-    `Passfoto-Studio • ${spec.countryFlag} ${spec.documentName} (${spec.widthMm}×${spec.heightMm} mm) • Druckformat 10×15 cm (300 DPI)`,
+    `Passfoto-Studio • ${spec.countryFlag} ${spec.documentName} (${spec.widthMm}×${spec.heightMm} mm) • Druckformat 10×15 cm (600 DPI HD)`,
     sheetW / 2,
-    sheetH - 18
+    sheetH - 34
   );
 
   return sheet;
@@ -417,7 +419,7 @@ export function renderPrintSheetCanvas(
 
 /**
  * Sets JFIF DPI metadata (APP0 marker) on a JPEG DataURL/Blob so print kiosks
- * and photo labs recognize exact physical dimensions (e.g., 600 DPI or 300 DPI).
+ * and photo labs recognize exact physical dimensions (e.g., 1200 DPI or 600 DPI).
  */
 export async function canvasToDpiBlob(
   canvas: HTMLCanvasElement,
@@ -428,7 +430,7 @@ export async function canvasToDpiBlob(
     canvas.toBlob(
       (b) => (b ? resolve(b) : reject(new Error("Canvas export failed"))),
       mimeType,
-      0.95
+      0.98
     );
   });
 

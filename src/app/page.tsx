@@ -10,6 +10,7 @@ import {
   Info,
   Loader2,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Upload,
 } from "lucide-react";
@@ -36,6 +37,7 @@ type CaptureMode = "camera" | "upload";
 
 export default function HomePage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeHomeCamRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedCountry, setSelectedCountry] = useState<CountryCode>("DE");
   const [selectedSpecId, setSelectedSpecId] =
@@ -81,10 +83,10 @@ export default function HomePage() {
   };
 
   const handleCameraCapture = (
-    canvas: HTMLCanvasElement,
+    capturedSource: HTMLImageElement | HTMLCanvasElement,
     camAnalysis: BiometricAnalysisResult | null
   ) => {
-    setSourceImage(canvas);
+    setSourceImage(capturedSource);
     setAnalysis(camAnalysis);
     setStep("verify");
   };
@@ -400,7 +402,19 @@ export default function HomePage() {
                 )}
               </div>
 
-              <div className="flex flex-col justify-center gap-3 border-t border-slate-100 pt-4 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+              <div className="flex flex-col justify-center gap-2.5 border-t border-slate-100 pt-4 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                <input
+                  ref={nativeHomeCamRef}
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleFileUpload(f);
+                  }}
+                />
+
                 <button
                   type="button"
                   onClick={() => {
@@ -410,7 +424,16 @@ export default function HomePage() {
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700"
                 >
                   <Camera className="h-5 w-5" />
-                  Foto jetzt mit Kamera machen
+                  Live-Kamera mit Schablone
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => nativeHomeCamRef.current?.click()}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:hidden"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  Original Handy-Kamera (Max. 12MP+ Schärfe)
                 </button>
 
                 <button

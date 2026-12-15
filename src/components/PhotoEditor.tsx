@@ -252,7 +252,7 @@ export default function PhotoEditor({
     const target = previewCanvasRef.current;
     if (!target) return;
 
-    const previewW = 680;
+    const previewW = 827;
     const previewH = Math.round((spec.heightMm / spec.widthMm) * previewW);
 
     const rendered = renderPassportPhotoCanvas({
@@ -297,15 +297,29 @@ export default function PhotoEditor({
 
   const aspectRatioCss = `${spec.widthMm} / ${spec.heightMm}`;
 
+  const srcW =
+    sourceImage instanceof HTMLImageElement
+      ? sourceImage.naturalWidth
+      : sourceImage.width;
+  const srcH =
+    sourceImage instanceof HTMLImageElement
+      ? sourceImage.naturalHeight
+      : sourceImage.height;
+
   return (
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left: Live Photo Preview */}
       <div className="flex flex-col items-center lg:col-span-5">
         <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Vorschau • {spec.widthMm} × {spec.heightMm} mm
-            </span>
+            <div>
+              <span className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Vorschau • {spec.widthMm} × {spec.heightMm} mm
+              </span>
+              <span className="text-[10px] font-medium text-slate-400">
+                Originalquelle: {srcW} × {srcH} px
+              </span>
+            </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"

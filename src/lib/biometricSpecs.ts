@@ -35,9 +35,10 @@ export interface BiometricSpec {
   rulesSummary: string[];
 }
 
-const MM_TO_PX_600DPI = 600 / 25.4;
+const MM_TO_PX_1200DPI = 1200 / 25.4;
 
-export const mmToPx600 = (mm: number) => Math.round(mm * MM_TO_PX_600DPI);
+/** 1200 DPI Ultra-HD pixel sizing (e.g. 1654 x 2126 px for 35 x 45 mm = 3.5 MP) */
+export const mmToPx600 = (mm: number) => Math.round(mm * MM_TO_PX_1200DPI);
 
 export const COUNTRIES: { code: CountryCode; name: string; flag: string }[] = [
   { code: "DE", name: "Deutschland", flag: "🇩🇪" },
