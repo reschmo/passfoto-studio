@@ -29,6 +29,13 @@ function getShippingCostEur(
 }
 
 export async function POST(req: NextRequest) {
+  if (process.env.NEXT_PUBLIC_ENABLE_PRINT_ORDER !== "true") {
+    return NextResponse.json(
+      { error: "Der Postversand ist derzeit vorübergehend deaktiviert." },
+      { status: 503 }
+    );
+  }
+
   try {
     const body = (await req.json()) as PrintOrderPayload;
 

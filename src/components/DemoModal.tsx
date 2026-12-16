@@ -39,9 +39,9 @@ const DEMO_STEPS = [
   },
   {
     icon: Printer,
-    color: "bg-amber-100 text-amber-700",
-    title: "4. Oder gedruckt per Post bestellen",
-    desc: "Bequem auf echtem Fotopapier nach Hause liefern lassen.",
+    color: "bg-slate-100 text-slate-500",
+    title: "4. Gedruckt per Post (Demnächst verfügbar)",
+    desc: "Aktuell erhältst du sofort den fertigen 10×15-Druckbogen zum Selbstausdrucken (z. B. bei dm/Rossmann). Postversand folgt in Kürze.",
   },
 ];
 

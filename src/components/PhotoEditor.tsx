@@ -81,6 +81,10 @@ export default function PhotoEditor({
   const pinchStartZoomRef = useRef<number>(1);
   const autoStartedRef = useRef<boolean>(Boolean(initialMaskCanvas));
 
+  // Print ordering is temporarily disabled by default until a print shop is connected
+  const printOrderEnabled =
+    process.env.NEXT_PUBLIC_ENABLE_PRINT_ORDER === "true";
+
   // Default to official biometric standard background (White for US Visa, Light Gray for DACH)
   const defaultBgMode: BackgroundMode =
     spec.id === "de-visum-usa" ? "white" : "lightgray";
@@ -848,21 +852,39 @@ export default function PhotoEditor({
             type="button"
             onClick={() => handleProceed("digital")}
             disabled={bgLoading}
-            className="flex items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-4 text-sm font-bold text-white shadow-lg transition hover:bg-slate-800 disabled:opacity-60"
+            className="flex items-center justify-center gap-2 rounded-2xl bg-blue-600 px-5 py-4 text-sm font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:opacity-60"
           >
             <Download className="h-5 w-5" />
             Digital herunterladen
           </button>
 
-          <button
-            type="button"
-            onClick={() => handleProceed("print")}
-            disabled={bgLoading}
-            className="flex items-center justify-center gap-2 rounded-2xl bg-blue-600 px-5 py-4 text-sm font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 disabled:opacity-60"
-          >
-            <Printer className="h-5 w-5" />
-            Gedruckt per Post bestellen
-          </button>
+          {printOrderEnabled ? (
+            <button
+              type="button"
+              onClick={() => handleProceed("print")}
+              disabled={bgLoading}
+              className="flex items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-4 text-sm font-bold text-white shadow-lg transition hover:bg-slate-800 disabled:opacity-60"
+            >
+              <Printer className="h-5 w-5" />
+              Gedruckt per Post bestellen
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              title="Druck- & Postversand ist derzeit noch nicht freigeschaltet"
+              className="flex cursor-not-allowed flex-col items-center justify-center rounded-2xl border border-slate-200 bg-slate-100 px-5 py-3 text-slate-400 select-none"
+            >
+              <span className="flex items-center gap-2 text-sm font-bold">
+                <Printer className="h-4 w-4" />
+                Gedruckt per Post
+              </span>
+              <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Demnächst verfügbar
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </div>
