@@ -19,6 +19,7 @@ export interface EditorAdjustments {
   contrast: number; // -30 .. +30
   edgeSoftness: number; // 0 .. 3 px
   autoEnhance: boolean; // studio auto-light + subtle portrait sharpening
+  flipHorizontal: boolean; // 1-click Left/Right mirror toggle
 }
 
 export const DEFAULT_ADJUSTMENTS: EditorAdjustments = {
@@ -32,7 +33,48 @@ export const DEFAULT_ADJUSTMENTS: EditorAdjustments = {
   contrast: 0,
   edgeSoftness: 0.5,
   autoEnhance: false,
+  flipHorizontal: false,
 };
+
+/**
+ * Automatically rotates a tilted portrait around the eye center so both eyes sit 100% horizontal.
+ * Fills outer rotated corners seamlessly so no black/white triangles ever appear.
+ */
+export function straightenSourceCanvas(
+  source: HTMLImageElement | HTMLCanvasElement,
+  pivotX: number,
+  pivotY: number,
+  angleDeg: number
+): HTMLCanvasElement {
+  const w =
+    source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+  const h =
+    source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  // Draw subtle overscaled backdrop so rotated corners never leave empty wedges
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(1.22, 1.22);
+  ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  ctx.restore();
+
+  // Draw exact rotated full-resolution portrait around eye midpoint
+  ctx.save();
+  ctx.translate(pivotX, pivotY);
+  ctx.rotate((angleDeg * Math.PI) / 180);
+  ctx.translate(-pivotX, -pivotY);
+  ctx.drawImage(source, 0, 0, w, h);
+  ctx.restore();
+
+  return canvas;
+}
 
 /**
  * Applies natural studio auto-exposure (gentle shadow lift + contrast balance)
@@ -231,6 +273,9 @@ export function renderPassportPhotoCanvas(params: {
     targetCtx.imageSmoothingEnabled = true;
     targetCtx.imageSmoothingQuality = "high";
     targetCtx.translate(targetWidth / 2, targetHeight / 2);
+    if (adjustments.flipHorizontal) {
+      targetCtx.scale(-1, 1);
+    }
     if (adjustments.rotationDeg !== 0) {
       targetCtx.rotate((adjustments.rotationDeg * Math.PI) / 180);
     }

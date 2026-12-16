@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  FlipHorizontal2,
   Loader2,
   Maximize2,
   Minimize2,
@@ -19,42 +20,14 @@ import type { BiometricSpec } from "@/lib/biometricSpecs";
 import {
   BiometricAnalysisResult,
   evaluateFaceDetection,
-  getImageFaceLandmarker,
   getVideoFaceLandmarker,
 } from "@/lib/biometricAnalyzer";
 
 interface CameraCaptureProps {
   spec: BiometricSpec;
-  onCapture: (
-    capturedSource: HTMLImageElement | HTMLCanvasElement,
-    analysis: BiometricAnalysisResult | null
-  ) => void;
+  onCapture: (capturedCanvas: HTMLCanvasElement) => void;
   onNativePhotoFile?: (file: File) => void;
   onCancel?: () => void;
-}
-
-/**
- * Decodes a camera JPEG/PNG Blob into a native HTMLImageElement.
- * Unlike createImageBitmap(..., { imageOrientation: "from-image" }),
- * HTMLImageElement works in 100% of browsers without TypeError, honors EXIF rotation
- * automatically, and preserves full hardware ISP resolution and color profiles.
- */
-function decodeBlobToImage(blob: Blob): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      // Keep object URL alive briefly or revoke after decode; revoking after onload is safe for drawn images,
-      // Wait: since PhotoEditor & PhotoProcessingScreen read img.src / drawImage(img) later,
-      // convert once to data URL OR revoke on page unload? Actually keeping blob URL alive for session is tiny (~2MB) and zero re-compression!
-      resolve(img);
-    };
-    img.onerror = (e) => {
-      URL.revokeObjectURL(url);
-      reject(e);
-    };
-    img.src = url;
-  });
 }
 
 export default function CameraCapture({
@@ -76,6 +49,7 @@ export default function CameraCapture({
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+  const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [cameraState, setCameraState] = useState<
     "starting" | "ready" | "capturing" | "error"
   >("starting");
@@ -127,7 +101,7 @@ export default function CameraCapture({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
-  const captureFrame = useCallback(async () => {
+  const captureFrame = useCallback(() => {
     const video = videoRef.current;
     if (
       !video ||
@@ -139,105 +113,34 @@ export default function CameraCapture({
     }
 
     isCapturingRef.current = true;
-    setCameraState("capturing");
 
-    // Stop the live MediaPipe loop immediately so CPU & Camera ISP have 100% resources for still capture
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
 
-    let capturedSource: HTMLImageElement | HTMLCanvasElement | null = null;
-    let capturedW = 0;
-    let capturedH = 0;
-
-    // 1. Hardware Still-Photo Pipeline (ImageCapture.takePhoto)
-    // Uses the camera's real still-image sensor mode (12MP+ on Android, max UVC still pin on Windows)
-    const track = streamRef.current?.getVideoTracks()?.[0];
-    if (track && typeof (window as any).ImageCapture === "function") {
-      const ic = new (window as any).ImageCapture(track);
-      let blob: Blob | null = null;
-
-      // Attempt A: Request exact hardware maximum photo dimensions (never distort aspect ratio!)
-      try {
-        const caps = await ic.getPhotoCapabilities();
-        if (caps?.imageWidth?.max && caps?.imageHeight?.max) {
-          blob = await ic.takePhoto({
-            imageWidth: caps.imageWidth.max,
-            imageHeight: caps.imageHeight.max,
-          });
-        }
-      } catch {
-        blob = null;
-      }
-
-      // Attempt B: Many Windows UVC & Android drivers reject explicit photoSettings but succeed with default takePhoto()!
-      if (!blob) {
-        try {
-          blob = await ic.takePhoto();
-        } catch {
-          blob = null;
-        }
-      }
-
-      if (blob && blob.size > 1024) {
-        try {
-          const img = await decodeBlobToImage(blob);
-          if (img.naturalWidth >= video.videoWidth * 0.9) {
-            capturedSource = img;
-            capturedW = img.naturalWidth;
-            capturedH = img.naturalHeight;
-          }
-        } catch {
-          capturedSource = null;
-        }
-      }
+    // Instant (< 25ms) full-resolution capture matching the exact orientation shown on screen
+    // (no slow multi-second ImageCapture driver stall and no surprise Left/Right jump!)
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d")!;
+    ctx.imageSmoothingEnabled = false;
+    if (mirrorPreview) {
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
     }
-
-    // 2. Crisp Single-Frame High-Res Video Fallback (Firefox / Safari / Webcams without still pin)
-    // Single instant frame — NO multi-frame averaging (prevents motion blur!)
-    if (!capturedSource) {
-      const w = video.videoWidth;
-      const h = video.videoHeight;
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d")!;
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(video, 0, 0, w, h);
-      capturedSource = canvas;
-      capturedW = w;
-      capturedH = h;
-    }
-
-    // 3. Run fresh IMAGE-mode biometric evaluation on the full-resolution photo
-    let finalAnalysis: BiometricAnalysisResult | null = analysis;
-    try {
-      const imgLandmarker = await getImageFaceLandmarker();
-      const res = imgLandmarker.detect(capturedSource);
-      finalAnalysis = evaluateFaceDetection(
-        res.faceLandmarks,
-        res.faceBlendshapes,
-        res.facialTransformationMatrixes,
-        capturedW,
-        capturedH,
-        spec,
-        capturedSource,
-        undefined,
-        false,
-        false
-      );
-    } catch {
-      // keep last live analysis
-    }
+    ctx.drawImage(video, 0, 0, w, h);
 
     if (document.fullscreenElement && document.exitFullscreen) {
       document.exitFullscreen().catch(() => {});
     }
     stopStream();
     isCapturingRef.current = false;
-    onCapture(capturedSource, finalAnalysis);
-  }, [analysis, onCapture, spec, stopStream]);
+    onCapture(canvas);
+  }, [mirrorPreview, onCapture, stopStream]);
 
   // Countdown timer effect when auto-shutter triggers
   useEffect(() => {
@@ -440,7 +343,7 @@ export default function CameraCapture({
                 video,
                 scratchCanvasRef.current || undefined,
                 true,
-                facingMode === "user"
+                mirrorPreview
               );
               setAnalysis(evaluated);
 
@@ -557,6 +460,20 @@ export default function CameraCapture({
 
             <button
               type="button"
+              onClick={() => setMirrorPreview((m) => !m)}
+              className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                mirrorPreview
+                  ? "bg-blue-600 text-white"
+                  : "bg-slate-800 text-white hover:bg-slate-700 sm:border sm:border-slate-200 sm:bg-white sm:text-slate-700"
+              }`}
+              title="Spiegelung Links/Rechts umschalten"
+            >
+              <FlipHorizontal2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Spiegeln</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleFullscreen}
               className="rounded-xl bg-slate-800 p-1.5 text-white hover:bg-slate-700 sm:border sm:border-slate-200 sm:bg-white sm:text-slate-700 sm:hover:bg-slate-50"
               title="Vollbild umschalten"
@@ -636,7 +553,7 @@ export default function CameraCapture({
             muted
             autoPlay
             className={`h-full w-full object-contain ${
-              facingMode === "user" ? "-scale-x-100" : ""
+              mirrorPreview ? "-scale-x-100" : ""
             }`}
           />
 
@@ -799,7 +716,11 @@ export default function CameraCapture({
             type="button"
             onClick={() => {
               setSelectedDeviceId("");
-              setFacingMode((m) => (m === "user" ? "environment" : "user"));
+              setFacingMode((m) => {
+                const next = m === "user" ? "environment" : "user";
+                setMirrorPreview(next === "user");
+                return next;
+              });
             }}
             className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-medium hover:bg-slate-700"
             title="Kamera wechseln"

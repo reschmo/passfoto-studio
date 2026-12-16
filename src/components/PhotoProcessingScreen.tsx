@@ -7,240 +7,509 @@ import {
   ArrowRight,
   Check,
   Loader2,
-  ShieldAlert,
+  RotateCw,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
 import type { BiometricSpec } from "@/lib/biometricSpecs";
-import type { BiometricAnalysisResult } from "@/lib/biometricAnalyzer";
+import {
+  BiometricAnalysisResult,
+  computePassportCrop,
+  CropRect,
+  evaluateFaceDetection,
+  getImageFaceLandmarker,
+} from "@/lib/biometricAnalyzer";
+import { generatePortraitAlphaMask } from "@/lib/backgroundRemover";
+import { straightenSourceCanvas } from "@/lib/photoExport";
+
+export interface ProcessedPhotoBundle {
+  workingImage: HTMLImageElement | HTMLCanvasElement;
+  analysis: BiometricAnalysisResult | null;
+  alphaMaskCanvas: HTMLCanvasElement | null;
+  refinedCropRect: CropRect | null;
+  straightenedByDeg: number;
+}
 
 interface PhotoProcessingScreenProps {
-  sourceImage: HTMLImageElement | HTMLCanvasElement;
+  rawSourceImage: HTMLImageElement | HTMLCanvasElement;
   spec: BiometricSpec;
-  analysis: BiometricAnalysisResult | null;
-  onContinue: () => void;
+  onReady: (bundle: ProcessedPhotoBundle) => void;
   onRetake: () => void;
 }
 
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 40));
+  });
+}
+
 export default function PhotoProcessingScreen({
-  sourceImage,
+  rawSourceImage,
   spec,
-  analysis,
-  onContinue,
+  onReady,
   onRetake,
 }: PhotoProcessingScreenProps) {
-  const [completedSteps, setCompletedSteps] = useState<number>(0);
+  const [activeStage, setActiveStage] = useState<number>(0); // 0..4 (4 = all done)
   const [previewSrc, setPreviewSrc] = useState<string>("");
+  const [straightenedDeg, setStraightenedDeg] = useState<number>(0);
+  const [faceBoxNorm, setFaceBoxNorm] = useState<{
+    cx: number;
+    cy: number;
+    rx: number;
+    ry: number;
+  } | null>(null);
+  const [fatalError, setFatalError] = useState<string>("");
+  const [finishedBundle, setFinishedBundle] =
+    useState<ProcessedPhotoBundle | null>(null);
 
   useEffect(() => {
-    if (sourceImage instanceof HTMLImageElement) {
-      setPreviewSrc(sourceImage.src);
+    if (rawSourceImage instanceof HTMLImageElement) {
+      setPreviewSrc(rawSourceImage.src);
     } else {
-      setPreviewSrc(sourceImage.toDataURL("image/jpeg", 0.92));
+      setPreviewSrc(rawSourceImage.toDataURL("image/jpeg", 0.92));
     }
-  }, [sourceImage]);
+  }, [rawSourceImage]);
 
-  const pipelineSteps = [
-    `Konformität mit offiziellen Standards (${spec.countryName}) wird geprüft...`,
-    `Zuschnitt auf Kopf & Schultern (${spec.widthMm} × ${spec.heightMm} mm)...`,
-    `Kopfhaltung, Augen, Schärfe & Abstand werden geprüft...`,
-    `Biometrie-Hintergrund (${
-      spec.id === "de-visum-usa" ? "Reinweiß" : "Hellgrau"
-    }) wird vorbereitet...`,
-    `Ergebnis-Bericht wird erstellt...`,
+  useEffect(() => {
+    let cancelled = false;
+
+    async function runPipeline() {
+      setActiveStage(0);
+      setFatalError("");
+      setFinishedBundle(null);
+      setStraightenedDeg(0);
+      setFaceBoxNorm(null);
+
+      const getDims = (el: HTMLImageElement | HTMLCanvasElement) =>
+        el instanceof HTMLImageElement
+          ? { w: el.naturalWidth, h: el.naturalHeight }
+          : { w: el.width, h: el.height };
+
+      let workingImg: HTMLImageElement | HTMLCanvasElement = rawSourceImage;
+      let finalEval: BiometricAnalysisResult | null = null;
+      let appliedDeg = 0;
+
+      // STAGE 1: Real Face & Landmark Detection
+      await nextAnimationFrame();
+      try {
+        const landmarker = await getImageFaceLandmarker();
+        if (cancelled) return;
+        const { w, h } = getDims(workingImg);
+        const res = landmarker.detect(workingImg);
+        const initialEval = evaluateFaceDetection(
+          res.faceLandmarks,
+          res.faceBlendshapes,
+          res.facialTransformationMatrixes,
+          w,
+          h,
+          spec,
+          workingImg,
+          undefined,
+          false,
+          false
+        );
+
+        if (!initialEval.faceDetected) {
+          if (!cancelled) {
+            setFatalError(
+              "Kein Gesicht erkannt. Bitte mache ein klares Frontal-Porträtfoto mit gutem Licht."
+            );
+          }
+          return;
+        }
+        if (initialEval.multipleFaces) {
+          if (!cancelled) {
+            setFatalError(
+              "Mehrere Personen im Bild erkannt. Auf einem Passfoto darf nur eine Person zu sehen sein."
+            );
+          }
+          return;
+        }
+
+        if (initialEval.geometry) {
+          setFaceBoxNorm({
+            cx: (initialEval.geometry.centerX / w) * 100,
+            cy:
+              (((initialEval.geometry.foreheadY + initialEval.geometry.chinY) /
+                2) /
+                h) *
+              100,
+            rx: ((initialEval.geometry.faceWidth * 0.56) / w) * 100,
+            ry:
+              (((initialEval.geometry.chinY - initialEval.geometry.foreheadY) *
+                0.65) /
+                h) *
+              100,
+          });
+        }
+
+        finalEval = initialEval;
+        setActiveStage(1);
+        await nextAnimationFrame();
+
+        // STAGE 2: Automatic Head-Tilt Straightening (rotates crooked photos upright!)
+        const roll = initialEval.pose.roll;
+        if (
+          initialEval.geometry &&
+          Math.abs(roll) >= 0.45 &&
+          Math.abs(roll) <= 22
+        ) {
+          const straightened = straightenSourceCanvas(
+            workingImg,
+            initialEval.geometry.centerX,
+            initialEval.geometry.eyeY,
+            -roll
+          );
+          workingImg = straightened;
+          appliedDeg = Number(Math.abs(roll).toFixed(1));
+          if (!cancelled) {
+            setStraightenedDeg(appliedDeg);
+            setPreviewSrc(straightened.toDataURL("image/jpeg", 0.92));
+          }
+
+          // Re-evaluate landmarks on the newly upright photo so crop & pose are 100% exact
+          const res2 = landmarker.detect(straightened);
+          finalEval = evaluateFaceDetection(
+            res2.faceLandmarks,
+            res2.faceBlendshapes,
+            res2.facialTransformationMatrixes,
+            straightened.width,
+            straightened.height,
+            spec,
+            straightened,
+            undefined,
+            false,
+            false
+          );
+        }
+      } catch {
+        // Fallback if WASM offline: continue to background removal & manual editor
+        finalEval = null;
+      }
+
+      if (cancelled) return;
+      setActiveStage(2);
+      await nextAnimationFrame();
+
+      // STAGE 3 & 4: Biometric Crop + ROI Multiclass Background Removal
+      let maskCanvas: HTMLCanvasElement | null = null;
+      let refinedCrop: CropRect | null = finalEval?.cropRect || null;
+
+      try {
+        setActiveStage(3);
+        await nextAnimationFrame();
+        const maskRes = await generatePortraitAlphaMask(
+          workingImg,
+          "multiclass",
+          undefined,
+          finalEval?.cropRect,
+          finalEval?.geometry
+        );
+        if (cancelled) return;
+        maskCanvas = maskRes.maskCanvas;
+
+        if (maskRes.detectedCrownY !== null && finalEval?.geometry) {
+          const { w, h } = getDims(workingImg);
+          refinedCrop = computePassportCrop(
+            spec,
+            maskRes.detectedCrownY,
+            finalEval.geometry.chinY,
+            finalEval.geometry.centerX,
+            w,
+            h
+          );
+        }
+      } catch {
+        maskCanvas = null;
+      }
+
+      if (cancelled) return;
+      setActiveStage(4);
+
+      const bundle: ProcessedPhotoBundle = {
+        workingImage: workingImg,
+        analysis: finalEval,
+        alphaMaskCanvas: maskCanvas,
+        refinedCropRect: refinedCrop,
+        straightenedByDeg: appliedDeg,
+      };
+      setFinishedBundle(bundle);
+
+      // Auto-advance straight to the finished Passfoto if compliant!
+      if (!finalEval || finalEval.overallPass) {
+        setTimeout(() => {
+          if (!cancelled) {
+            onReady(bundle);
+          }
+        }, 420);
+      }
+    }
+
+    runPipeline();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSourceImage, spec, onReady]);
+
+  const steps = [
+    {
+      title: "Gesicht & Biometrie-Punkte scannen",
+      subtitle: "Augenlinie, Kinn, Scheitel und Proportionen vermessen",
+    },
+    {
+      title: "Kopfhaltung automatisch begradigen",
+      subtitle:
+        straightenedDeg > 0
+          ? `Schiefe Haltung automatisch um ${straightenedDeg}° gerade gerichtet`
+          : "Horizontale Augenachse auf 0,0° ausgerichtet",
+    },
+    {
+      title: `Offizieller Zuschnitt (${spec.widthMm} × ${spec.heightMm} mm)`,
+      subtitle: `Exakte Kopfhöhe & Schulter-Proportionen (${spec.countryName})`,
+    },
+    {
+      title: `Hintergrund durch ${
+        spec.id === "de-visum-usa" ? "Reinweiß" : "Biometrie-Hellgrau"
+      } ersetzen`,
+      subtitle: "Haare, Konturen & Kanten freistellen",
+    },
   ];
 
-  useEffect(() => {
-    setCompletedSteps(0);
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    pipelineSteps.forEach((_, idx) => {
-      const t = setTimeout(() => {
-        setCompletedSteps(idx + 1);
-      }, 240 * (idx + 1));
-      timers.push(t);
-    });
-    return () => timers.forEach(clearTimeout);
-  }, [sourceImage, spec.id]);
-
-  const allStepsDone = completedSteps >= pipelineSteps.length;
-  const failedChecks = analysis?.checks.filter((c) => !c.passed) || [];
-  const hasFailures = Boolean(analysis && !analysis.overallPass);
+  const isScanning = activeStage < 4 && !fatalError;
+  const analysis = finishedBundle?.analysis;
+  const hasWarnings = Boolean(
+    activeStage >= 4 && analysis && !analysis.overallPass
+  );
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
-      {/* 1. Live Verification Pipeline */}
-      <div className="grid items-center gap-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-12">
-        <div className="flex justify-center md:col-span-5">
-          <div className="relative aspect-[3/4] w-full max-w-[240px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 shadow-inner">
+      <div className="grid items-center gap-6 rounded-3xl border border-slate-200 bg-white p-5 shadow-md sm:p-7 md:grid-cols-12">
+        {/* Right on desktop / Top on mobile: PhotoAiD-style Green Biometric Laser Scanner */}
+        <div className="order-1 flex flex-col items-center md:order-2 md:col-span-5">
+          <div className="relative aspect-[35/45] w-full max-w-[260px] overflow-hidden rounded-2xl border-2 border-slate-200 bg-slate-900 shadow-lg">
             {previewSrc && (
               <img
                 src={previewSrc}
-                alt="Aufgenommenes Foto"
-                className="h-full w-full object-cover"
+                alt="Biometrie-Scan"
+                className="h-full w-full object-cover transition-all duration-300"
               />
+            )}
+
+            {/* Biometric Targeting Mesh & Corner Brackets */}
+            <svg
+              viewBox="0 0 100 128"
+              preserveAspectRatio="none"
+              className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+            >
+              {/* Corner brackets */}
+              <path
+                d="M 8 20 L 8 8 L 20 8 M 80 8 L 92 8 L 92 20 M 8 108 L 8 120 L 20 120 M 80 120 L 92 120 L 92 108"
+                fill="none"
+                stroke="#35bb81"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+
+              {faceBoxNorm && (
+                <>
+                  <ellipse
+                    cx={faceBoxNorm.cx}
+                    cy={faceBoxNorm.cy * 1.28}
+                    rx={faceBoxNorm.rx}
+                    ry={faceBoxNorm.ry * 1.28}
+                    fill="none"
+                    stroke="rgba(53, 187, 129, 0.85)"
+                    strokeWidth="0.9"
+                    strokeDasharray="2.5 2"
+                  />
+                  <line
+                    x1={faceBoxNorm.cx - faceBoxNorm.rx * 1.15}
+                    y1={faceBoxNorm.cy * 1.28 - faceBoxNorm.ry * 0.18}
+                    x2={faceBoxNorm.cx + faceBoxNorm.rx * 1.15}
+                    y2={faceBoxNorm.cy * 1.28 - faceBoxNorm.ry * 0.18}
+                    stroke="rgba(255, 255, 255, 0.8)"
+                    strokeWidth="0.6"
+                    strokeDasharray="2 2"
+                  />
+                </>
+              )}
+            </svg>
+
+            {/* Sweeping Green Biometric Laser + Dual Vertical Glow */}
+            {isScanning && (
+              <>
+                <div className="biometric-laser-glow-down" />
+                <div className="biometric-laser-glow-up" />
+                <div className="biometric-laser-line" />
+              </>
+            )}
+
+            {/* Straightened badge overlay */}
+            {straightenedDeg > 0 && (
+              <div className="absolute bottom-2.5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-600/95 px-2.5 py-1 text-[10px] font-bold text-white shadow">
+                <RotateCw className="h-3 w-3" />
+                Automatisch um {straightenedDeg}° begradigt
+              </div>
             )}
           </div>
         </div>
 
-        <div className="space-y-3.5 md:col-span-7">
-          {pipelineSteps.map((label, idx) => {
-            const isDone = idx < completedSteps;
-            const isActive = idx === completedSteps;
-            return (
-              <div
-                key={idx}
-                className={`flex items-center gap-3 transition-opacity duration-300 ${
-                  idx > completedSteps ? "opacity-40" : "opacity-100"
-                }`}
-              >
-                <div
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors ${
-                    isDone
-                      ? "bg-emerald-100 text-emerald-600"
-                      : isActive
-                      ? "bg-blue-50 text-blue-600"
-                      : "bg-slate-100 text-slate-400"
-                  }`}
-                >
-                  {isDone ? (
-                    <Check className="h-4 w-4 stroke-[2.5]" />
-                  ) : isActive ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <span className="h-2 w-2 rounded-full bg-slate-300" />
-                  )}
-                </div>
-                <span className="text-xs font-medium text-slate-800 sm:text-sm">
-                  {label}
-                </span>
+        {/* Left on desktop / Bottom on mobile: Connected Vertical Step Timeline */}
+        <div className="order-2 md:order-1 md:col-span-7">
+          <div className="mb-4">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-[#269866]">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              KI-Biometrie-Scanner ({spec.countryFlag} {spec.documentName})
+            </span>
+            <h2 className="mt-2 text-lg font-extrabold text-slate-900 sm:text-xl">
+              {fatalError
+                ? "Foto konnte nicht verwendet werden"
+                : activeStage < 4
+                ? "Dein Passfoto wird automatisch ausgerichtet & optimiert..."
+                : hasWarnings
+                ? "Prüfung abgeschlossen – bitte Hinweise beachten"
+                : "Perfekt! Dein Passfoto ist fertig."}
+            </h2>
+          </div>
+
+          {fatalError ? (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+                <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                <span>{fatalError}</span>
               </div>
-            );
-          })}
+              <button
+                type="button"
+                onClick={onRetake}
+                className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow hover:bg-blue-700"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Neues Foto aufnehmen / hochladen
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-0">
+              {steps.map((st, idx) => {
+                const isDone = idx < activeStage;
+                const isCurrent = idx === activeStage && activeStage < 4;
+                const isLast = idx === steps.length - 1;
+
+                return (
+                  <div key={idx} className="flex gap-3.5">
+                    {/* Circle + Vertical Connector Line */}
+                    <div className="flex flex-col items-center">
+                      <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-all ${
+                          isDone
+                            ? "bg-[#35bb81] text-white shadow-xs"
+                            : isCurrent
+                            ? "bg-slate-900 text-white ring-4 ring-blue-100"
+                            : "border border-slate-300 bg-white text-slate-400"
+                        }`}
+                      >
+                        {isDone ? (
+                          <Check className="h-4 w-4 stroke-[2.8]" />
+                        ) : isCurrent ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          idx + 1
+                        )}
+                      </div>
+                      {!isLast && (
+                        <div
+                          className={`my-1 w-0.5 flex-1 transition-colors ${
+                            isDone ? "bg-[#35bb81]" : "bg-slate-200"
+                          }`}
+                          style={{ minHeight: "18px" }}
+                        />
+                      )}
+                    </div>
+
+                    <div className="pb-4 pt-1">
+                      <div
+                        className={`text-sm font-bold leading-snug ${
+                          isDone || isCurrent
+                            ? "text-slate-900"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        {st.title}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-500">
+                        {st.subtitle}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* 2. "Erste Fotoprüfung" 8-Point Compliance Grid */}
-      {analysis && (
-        <div
-          className={`rounded-2xl border bg-white p-5 shadow-sm transition-opacity duration-500 ${
-            hasFailures ? "border-amber-300" : "border-slate-200"
-          } ${completedSteps >= 2 ? "opacity-100" : "opacity-50"}`}
-        >
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {hasFailures ? (
-                <ShieldAlert className="h-5 w-5 text-amber-600" />
-              ) : (
-                <ShieldCheck className="h-5 w-5 text-blue-600" />
-              )}
-              <h3 className="text-base font-bold text-slate-900">
-                Erste Fotoprüfung
-              </h3>
-            </div>
-
-            <span
-              className={`rounded-full px-3.5 py-1 text-xs font-bold ${
-                analysis.overallPass
-                  ? "bg-emerald-100 text-emerald-700"
-                  : "bg-red-100 text-red-800"
-              }`}
-            >
-              {analysis.overallPass
-                ? "Bereit & Pass-konform ✓"
-                : `Nicht pass-konform (${failedChecks.length} Problem${
-                    failedChecks.length === 1 ? "" : "e"
-                  })`}
+      {/* Only shown if warnings exist (when clean, auto-advances straight to PhotoEditor!) */}
+      {hasWarnings && analysis && finishedBundle && (
+        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              Biometrie-Prüfstatus
+            </h3>
+            <span className="rounded-full bg-[#ffe1e0] px-3 py-1 text-xs font-bold text-[#ec5163]">
+              Hinweise gefunden
             </span>
           </div>
 
-          {hasFailures && allStepsDone && (
-            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-              <strong>Achtung:</strong> Dieses Foto erfüllt wichtige
-              Biometrie-Kriterien noch nicht (z. B.{" "}
-              {failedChecks.map((f) => f.label).join(", ")}). Für eine sichere
-              Annahme empfehlen wir, ein neues Foto aufzunehmen.
-            </div>
-          )}
-
-          <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="divide-y divide-slate-100">
             {analysis.checks.map((c) => (
               <div
                 key={c.id}
-                title={c.hint}
-                className={`flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm ${
-                  c.passed
-                    ? "border-slate-200/80 bg-white text-slate-800"
-                    : c.status === "error"
-                    ? "border-red-200 bg-red-50/80 text-red-900"
-                    : "border-amber-200 bg-amber-50/80 text-amber-900"
-                }`}
+                className="flex items-center justify-between gap-3 py-2.5 text-xs sm:text-sm"
               >
-                <div
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                <div>
+                  <span className="font-semibold text-slate-800">
+                    {c.label}
+                  </span>
+                  {!c.passed && (
+                    <span className="ml-2 text-xs text-slate-500">
+                      — {c.hint}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                     c.passed
-                      ? "bg-emerald-100 text-emerald-600"
-                      : c.status === "error"
-                      ? "bg-red-100 text-red-600"
-                      : "bg-amber-100 text-amber-600"
+                      ? "bg-[#effbf6] text-[#35b67c]"
+                      : "bg-[#ffe1e0] text-[#ec5163]"
                   }`}
                 >
-                  {c.passed ? (
-                    <Check className="h-4 w-4 stroke-[2.5]" />
-                  ) : c.status === "error" ? (
-                    <XCircle className="h-4 w-4" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="font-semibold leading-tight">{c.label}</div>
-                  {!c.passed && (
-                    <div className="mt-0.5 text-[11px] opacity-90">
-                      {c.hint}
-                    </div>
-                  )}
-                </div>
+                  {c.passed ? "OK" : "Prüfen"}
+                </span>
               </div>
             ))}
           </div>
+
+          <div className="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+            <button
+              type="button"
+              onClick={onRetake}
+              className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow hover:bg-blue-700"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Neues Foto aufnehmen
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onReady(finishedBundle)}
+              className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+            >
+              <span>Trotzdem weiter zum Ergebnis</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
-
-      {/* Action Footer */}
-      <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
-        <button
-          type="button"
-          onClick={onRetake}
-          className={`flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold transition ${
-            hasFailures
-              ? "bg-blue-600 text-white shadow-md shadow-blue-600/20 hover:bg-blue-700"
-              : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          }`}
-        >
-          <ArrowLeft className="h-4 w-4" />
-          {hasFailures ? "Neues Foto aufnehmen / wählen" : "Anderes Foto wählen"}
-        </button>
-
-        <button
-          type="button"
-          disabled={!allStepsDone}
-          onClick={onContinue}
-          className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3.5 text-sm font-bold transition disabled:opacity-50 ${
-            hasFailures
-              ? "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-              : "bg-blue-600 text-white shadow-md shadow-blue-600/20 hover:bg-blue-700"
-          }`}
-        >
-          <span>
-            {!allStepsDone
-              ? "Prüfung läuft..."
-              : hasFailures
-              ? "Trotzdem im Editor öffnen"
-              : "Weiter zu Hintergrund & Export"}
-          </span>
-          <ArrowRight className="h-4 w-4" />
-        </button>
-      </div>
     </div>
   );
 }

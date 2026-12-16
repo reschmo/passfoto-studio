@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -22,13 +22,14 @@ import {
 } from "@/lib/biometricSpecs";
 import {
   BiometricAnalysisResult,
-  evaluateFaceDetection,
-  getImageFaceLandmarker,
+  CropRect,
 } from "@/lib/biometricAnalyzer";
 import type { BackgroundMode } from "@/lib/photoExport";
 import CameraCapture from "@/components/CameraCapture";
 import PhotoEditor from "@/components/PhotoEditor";
-import PhotoProcessingScreen from "@/components/PhotoProcessingScreen";
+import PhotoProcessingScreen, {
+  ProcessedPhotoBundle,
+} from "@/components/PhotoProcessingScreen";
 import DemoModal from "@/components/DemoModal";
 import ExportAndOrderModal from "@/components/ExportAndOrderModal";
 
@@ -37,6 +38,7 @@ type CaptureMode = "camera" | "upload";
 
 export default function HomePage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const homeFileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeHomeCamRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedCountry, setSelectedCountry] = useState<CountryCode>("DE");
@@ -50,12 +52,20 @@ export default function HomePage() {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [step]);
 
+  const [rawSourceImage, setRawSourceImage] = useState<
+    HTMLImageElement | HTMLCanvasElement | null
+  >(null);
   const [sourceImage, setSourceImage] = useState<
     HTMLImageElement | HTMLCanvasElement | null
   >(null);
   const [analysis, setAnalysis] = useState<BiometricAnalysisResult | null>(
     null
   );
+  const [precomputedMask, setPrecomputedMask] =
+    useState<HTMLCanvasElement | null>(null);
+  const [precomputedCrop, setPrecomputedCrop] = useState<CropRect | null>(null);
+  const [straightenedDeg, setStraightenedDeg] = useState<number>(0);
+  const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
 
   const [uploadChecking, setUploadChecking] = useState(false);
   const [uploadError, setUploadError] = useState<string>("");
@@ -82,72 +92,37 @@ export default function HomePage() {
     if (first) setSelectedSpecId(first.id);
   };
 
-  const handleCameraCapture = (
-    capturedSource: HTMLImageElement | HTMLCanvasElement,
-    camAnalysis: BiometricAnalysisResult | null
-  ) => {
-    setSourceImage(capturedSource);
-    setAnalysis(camAnalysis);
+  const handleCameraCapture = useCallback((capturedCanvas: HTMLCanvasElement) => {
+    setRawSourceImage(capturedCanvas);
     setStep("verify");
-  };
+  }, []);
+
+  const handleProcessingReady = useCallback((bundle: ProcessedPhotoBundle) => {
+    setSourceImage(bundle.workingImage);
+    setAnalysis(bundle.analysis);
+    setPrecomputedMask(bundle.alphaMaskCanvas);
+    setPrecomputedCrop(bundle.refinedCropRect);
+    setStraightenedDeg(bundle.straightenedByDeg);
+    setStep("edit");
+  }, []);
 
   const handleFileUpload = async (file: File) => {
     setUploadError("");
     setUploadChecking(true);
 
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("Datei konnte nicht gelesen werden."));
-        reader.readAsDataURL(file);
-      });
-
+      const url = URL.createObjectURL(file);
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error("Bildformat wird nicht unterstützt."));
-        el.src = dataUrl;
+        el.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error("Bildformat wird nicht unterstützt."));
+        };
+        el.src = url;
       });
 
-      let detected: BiometricAnalysisResult | null = null;
-      try {
-        const landmarker = await getImageFaceLandmarker();
-        const res = landmarker.detect(img);
-        detected = evaluateFaceDetection(
-          res.faceLandmarks,
-          res.faceBlendshapes,
-          res.facialTransformationMatrixes,
-          img.naturalWidth,
-          img.naturalHeight,
-          activeSpec,
-          img,
-          undefined,
-          false
-        );
-      } catch {
-        // Fallback if WASM offline: allow manual cropping in editor
-        detected = null;
-      }
-
-      if (detected && !detected.faceDetected) {
-        setUploadError(
-          "Kein Gesicht erkannt. Bitte lade ein klares Frontal-Porträtfoto hoch."
-        );
-        setUploadChecking(false);
-        return;
-      }
-
-      if (detected && detected.multipleFaces) {
-        setUploadError(
-          "Es wurden mehrere Gesichter erkannt. Für ein Passfoto darf nur eine Person im Bild sein."
-        );
-        setUploadChecking(false);
-        return;
-      }
-
-      setSourceImage(img);
-      setAnalysis(detected);
+      setRawSourceImage(img);
       setStep("verify");
     } catch (err: any) {
       setUploadError(err?.message || "Foto konnte nicht geladen werden.");
@@ -168,28 +143,7 @@ export default function HomePage() {
         el.src = "/demo-portrait.jpg";
       });
 
-      let detected: BiometricAnalysisResult | null = null;
-      try {
-        const landmarker = await getImageFaceLandmarker();
-        const res = landmarker.detect(img);
-        detected = evaluateFaceDetection(
-          res.faceLandmarks,
-          res.faceBlendshapes,
-          res.facialTransformationMatrixes,
-          img.naturalWidth,
-          img.naturalHeight,
-          activeSpec,
-          img,
-          undefined,
-          false,
-          false
-        );
-      } catch {
-        detected = null;
-      }
-
-      setSourceImage(img);
-      setAnalysis(detected);
+      setRawSourceImage(img);
       setStep("verify");
     } finally {
       setDemoLoading(false);
@@ -249,7 +203,9 @@ export default function HomePage() {
             const currentIdx = order.indexOf(step);
             const isCurrent = step === s.id;
             const isDone = idx < currentIdx;
-            const isDisabled = (s.id === "verify" || s.id === "edit") && !sourceImage;
+            const isDisabled =
+              (s.id === "verify" && !rawSourceImage) ||
+              (s.id === "edit" && !sourceImage);
             return (
               <React.Fragment key={s.id}>
                 <button
@@ -258,9 +214,8 @@ export default function HomePage() {
                   onClick={() => {
                     if (s.id === "select") setStep("select");
                     if (s.id === "capture") setStep("capture");
-                    if ((s.id === "verify" || s.id === "edit") && sourceImage) {
-                      setStep(s.id as StudioStep);
-                    }
+                    if (s.id === "verify" && rawSourceImage) setStep("verify");
+                    if (s.id === "edit" && sourceImage) setStep("edit");
                   }}
                   className={`flex items-center gap-2 rounded-full px-3 py-1.5 transition ${
                     isCurrent
@@ -402,7 +357,34 @@ export default function HomePage() {
                 )}
               </div>
 
-              <div className="flex flex-col justify-center gap-2.5 border-t border-slate-100 pt-4 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingOver(true);
+                }}
+                onDragLeave={() => setIsDraggingOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingOver(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) handleFileUpload(f);
+                }}
+                className={`flex flex-col justify-center gap-2.5 rounded-2xl border-2 border-dashed p-4 transition lg:col-span-5 ${
+                  isDraggingOver
+                    ? "border-blue-500 bg-blue-50/70"
+                    : "border-slate-200 bg-slate-50/60"
+                }`}
+              >
+                <input
+                  ref={homeFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/heic"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleFileUpload(f);
+                  }}
+                />
                 <input
                   ref={nativeHomeCamRef}
                   type="file"
@@ -415,22 +397,26 @@ export default function HomePage() {
                   }}
                 />
 
+                <p className="hidden text-center text-xs font-medium text-slate-500 sm:block">
+                  Foto hierher ziehen oder Option wählen:
+                </p>
+
                 <button
                   type="button"
                   onClick={() => {
                     setCaptureMode("camera");
                     setStep("capture");
                   }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700"
+                  className="flex w-full items-center justify-center gap-2 rounded-full bg-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700"
                 >
                   <Camera className="h-5 w-5" />
-                  Live-Kamera mit Schablone
+                  Foto mit Kamera machen
                 </button>
 
                 <button
                   type="button"
                   onClick={() => nativeHomeCamRef.current?.click()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:hidden"
+                  className="flex w-full items-center justify-center gap-2 rounded-full bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 sm:hidden"
                 >
                   <Smartphone className="h-4 w-4" />
                   Original Handy-Kamera (Max. 12MP+ Schärfe)
@@ -438,21 +424,18 @@ export default function HomePage() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setCaptureMode("upload");
-                    setStep("capture");
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-800 transition hover:bg-slate-50"
+                  onClick={() => homeFileInputRef.current?.click()}
+                  className="flex w-full items-center justify-center gap-2 rounded-full border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-900 shadow-2xs transition hover:bg-slate-50"
                 >
                   <Upload className="h-4 w-4" />
-                  Vorhandenes Foto hochladen
+                  Foto direkt hochladen
                 </button>
 
                 <button
                   type="button"
                   disabled={demoLoading}
                   onClick={handleUseDemo}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-full bg-slate-200/70 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 disabled:opacity-60"
                 >
                   {demoLoading ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
@@ -460,8 +443,8 @@ export default function HomePage() {
                     <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
                   )}
                   {demoLoading
-                    ? "Demo-Foto wird geprüft..."
-                    : "Ohne Kamera testen (Demo-Foto laden)"}
+                    ? "Demo-Foto wird geladen..."
+                    : "Ohne Kamera testen (Demo-Foto)"}
                 </button>
               </div>
             </div>
@@ -574,13 +557,12 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* STEP 3: ANIMATED VERIFICATION & 8-POINT CHECK */}
-        {step === "verify" && sourceImage && (
+        {/* STEP 3: GREEN BIOMETRIC LASER SCAN, AUTO-STRAIGHTEN & AUTO-CUTOUT */}
+        {step === "verify" && rawSourceImage && (
           <PhotoProcessingScreen
-            sourceImage={sourceImage}
+            rawSourceImage={rawSourceImage}
             spec={activeSpec}
-            analysis={analysis}
-            onContinue={() => setStep("edit")}
+            onReady={handleProcessingReady}
             onRetake={() => setStep("capture")}
           />
         )}
@@ -591,6 +573,9 @@ export default function HomePage() {
             sourceImage={sourceImage}
             spec={activeSpec}
             analysis={analysis}
+            initialMaskCanvas={precomputedMask}
+            initialCropRect={precomputedCrop}
+            straightenedByDeg={straightenedDeg}
             onRetake={() => setStep("capture")}
             onExportReady={(single, sheet, bgMode, initialTab) => {
               setExportSingleCanvas(single);

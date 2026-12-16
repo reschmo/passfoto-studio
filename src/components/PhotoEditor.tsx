@@ -11,9 +11,11 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  FlipHorizontal2,
   Loader2,
   Printer,
   RotateCcw,
+  RotateCw,
   ShieldCheck,
   Sparkles,
   XCircle,
@@ -42,6 +44,9 @@ interface PhotoEditorProps {
   sourceImage: HTMLImageElement | HTMLCanvasElement;
   spec: BiometricSpec;
   analysis: BiometricAnalysisResult | null;
+  initialMaskCanvas?: HTMLCanvasElement | null;
+  initialCropRect?: CropRect | null;
+  straightenedByDeg?: number;
   onRetake: () => void;
   onExportReady: (
     singleCanvas: HTMLCanvasElement,
@@ -63,6 +68,9 @@ export default function PhotoEditor({
   sourceImage,
   spec,
   analysis,
+  initialMaskCanvas = null,
+  initialCropRect = null,
+  straightenedByDeg = 0,
   onRetake,
   onExportReady,
 }: PhotoEditorProps) {
@@ -71,7 +79,7 @@ export default function PhotoEditor({
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef<number>(1);
-  const autoStartedRef = useRef<boolean>(false);
+  const autoStartedRef = useRef<boolean>(Boolean(initialMaskCanvas));
 
   // Default to official biometric standard background (White for US Visa, Light Gray for DACH)
   const defaultBgMode: BackgroundMode =
@@ -82,11 +90,13 @@ export default function PhotoEditor({
     bgMode: defaultBgMode,
   }));
   const [alphaMaskCanvas, setAlphaMaskCanvas] =
-    useState<HTMLCanvasElement | null>(null);
-  const [refinedCropRect, setRefinedCropRect] = useState<CropRect | null>(null);
+    useState<HTMLCanvasElement | null>(initialMaskCanvas);
+  const [refinedCropRect, setRefinedCropRect] = useState<CropRect | null>(
+    initialCropRect
+  );
   const [aiEngine, setAiEngine] = useState<"multiclass" | "fast">("multiclass");
   const [usedEngine, setUsedEngine] = useState<"multiclass" | "fast" | null>(
-    null
+    initialMaskCanvas ? "multiclass" : null
   );
   const [bgLoading, setBgLoading] = useState(false);
   const [bgProgress, setBgProgress] = useState<BgRemovalProgress | null>(null);
@@ -146,12 +156,19 @@ export default function PhotoEditor({
     [sourceImage, analysis?.cropRect, analysis?.geometry, spec]
   );
 
-  // Automatically remove background and apply Hellgrau standard on open
+  // Sync precomputed mask & crop whenever sourceImage changes
   useEffect(() => {
-    autoStartedRef.current = false;
-    setAlphaMaskCanvas(null);
-    setRefinedCropRect(null);
-  }, [sourceImage]);
+    if (initialMaskCanvas) {
+      autoStartedRef.current = true;
+      setAlphaMaskCanvas(initialMaskCanvas);
+      setRefinedCropRect(initialCropRect);
+      setUsedEngine("multiclass");
+    } else {
+      autoStartedRef.current = false;
+      setAlphaMaskCanvas(null);
+      setRefinedCropRect(initialCropRect);
+    }
+  }, [sourceImage, initialMaskCanvas, initialCropRect]);
 
   useEffect(() => {
     if (
@@ -230,7 +247,8 @@ export default function PhotoEditor({
 
     if (pointersRef.current.size === 1 && previewBoxRef.current) {
       const rect = previewBoxRef.current.getBoundingClientRect();
-      const normDx = dx / Math.max(1, rect.width) / adjustments.zoom;
+      const signedDx = adjustments.flipHorizontal ? -dx : dx;
+      const normDx = signedDx / Math.max(1, rect.width) / adjustments.zoom;
       const normDy = dy / Math.max(1, rect.height) / adjustments.zoom;
       setAdjustments((p) => ({
         ...p,
@@ -319,8 +337,32 @@ export default function PhotoEditor({
               <span className="text-[10px] font-medium text-slate-400">
                 Originalquelle: {srcW} × {srcH} px
               </span>
+              {straightenedByDeg > 0 && (
+                <span className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-[#269866]">
+                  <RotateCw className="h-2.5 w-2.5" />
+                  Kopf automatisch um {straightenedByDeg}° begradigt
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setAdjustments((p) => ({
+                    ...p,
+                    flipHorizontal: !p.flipHorizontal,
+                  }))
+                }
+                className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                  adjustments.flipHorizontal
+                    ? "border-blue-600 bg-blue-50 text-blue-700"
+                    : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+                title="Links / Rechts spiegeln"
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5" />
+                <span>Spiegeln</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowBefore((v) => !v)}
